@@ -5,6 +5,7 @@ const Subnet = require('../models/Subnet');
 const Metric = require('../models/Metric');
 const Alert = require('../models/Alert');
 const Setting = require('../models/Setting');
+const Collector = require('../models/Collector');
 const { getIO } = require('./socketService');
 const { probeIcmp, computeJitter } = require('../utils/icmpProbe');
 const {
@@ -58,6 +59,7 @@ const diagnosticRateLimiter = createRateLimiter({ maxPerSecond: 1 });
 const POLL_INTERVAL_SECONDS = 10;
 const DEFAULT_CONCURRENCY = 5;
 const DEFAULT_MAX_PROBES_PER_SECOND = 5;
+const COLLECTOR_STALE_MS = 5 * 60 * 1000;
 const snmpState = new Map();
 const lastPolledAt = new Map();
 const localInterfaceCounterBaselines = new Map();
@@ -69,6 +71,22 @@ let monitoringTask = null;
 let discoveryTask = null;
 let interfaceAuthorizationTask = null;
 let passiveSyncTask = null;
+
+function isCollectorFresh(collector, now = Date.now()) {
+  if (!collector || collector.status !== 'active') return false;
+  const timestamps = [collector.lastHeartbeatAt, collector.lastReportAt]
+    .filter(Boolean)
+    .map((timestamp) => new Date(timestamp).getTime())
+    .filter((timestamp) => Number.isFinite(timestamp));
+  if (timestamps.length === 0) return false;
+  return now - Math.max(...timestamps) <= COLLECTOR_STALE_MS;
+}
+
+function shouldPollDeviceLocally(device, collectorsById, now = Date.now()) {
+  if (!device.collectorId) return true;
+  const collector = collectorsById.get(String(device.collectorId));
+  return !isCollectorFresh(collector, now);
+}
 let currentCyclePromise = null;
 let scheduledDiscoveryRunning = false;
 let thresholds = {
@@ -188,13 +206,6 @@ async function collectSnmp(device, options = {}) {
         reason: 'SNMPv3 security name and required authentication/privacy keys are not configured',
       };
     }
-  } else if (!device.snmpCommunity) {
-    return {
-      supported: false,
-      responded: false,
-      errorCode: 'NOT_CONFIGURED',
-      reason: 'SNMP community is not configured',
-    };
   }
 
   const ifIndex = Number(device.snmpInterfaceIndex);
@@ -226,6 +237,11 @@ async function collectSnmp(device, options = {}) {
       `1.3.6.1.2.1.2.2.1.5.${ifIndex}`,
       `1.3.6.1.2.1.2.2.1.6.${ifIndex}`,
       `1.3.6.1.2.1.2.2.1.8.${ifIndex}`,
+      `1.3.6.1.2.1.31.1.1.1.6.${ifIndex}`,
+      `1.3.6.1.2.1.31.1.1.1.10.${ifIndex}`,
+      `1.3.6.1.2.1.31.1.1.1.7.${ifIndex}`,
+      `1.3.6.1.2.1.31.1.1.1.11.${ifIndex}`,
+      `1.3.6.1.2.1.31.1.1.1.15.${ifIndex}`,
     );
   }
 
@@ -259,40 +275,87 @@ async function collectSnmp(device, options = {}) {
 
   await options.beforeRequest?.();
   const collectedAt = new Date();
-  const result = await new Promise((resolve) => {
-    session.get(oids, (error, varbinds) => {
-      if (error) {
-        session.close();
-        const errorCode = classifySnmpError(error);
-        const reason = errorCode === 'TIMEOUT'
-          ? 'SNMP agent did not respond before the request timeout'
-          : errorCode === 'AUTHENTICATION_FAILED'
-            ? 'SNMP authentication failed; verify the configured security credentials'
-            : 'SNMP collection failed';
-        resolve({
-          supported: true,
-          responded: errorCode === 'UNSUPPORTED',
-          errorCode,
+  const getVarbindsWithFallback = (targetOids) => new Promise((resolve) => {
+    const getBatch = (batch) => new Promise((batchResolve) => {
+      session.get(batch, (error, varbinds) => {
+        const message = String(error?.message || error || '').toLowerCase();
+        if (error && (message.includes('nosuchname') || message.includes('no such name'))) {
+          batchResolve({ unsupportedBatch: true, varbinds: batch.map((oid) => ({ oid, snmpError: true })) });
+          return;
+        }
+        if (error) {
+          batchResolve({ unsupportedBatch: false, error, varbinds: [] });
+          return;
+        }
+        batchResolve({ unsupportedBatch: false, error: null, varbinds: varbinds || [] });
+      });
+    });
+
+    const tryBatch = async (batch) => {
+      const response = await getBatch(batch);
+      if (!response.unsupportedBatch) return response;
+      if (batch.length === 1) return response;
+      const midpoint = Math.ceil(batch.length / 2);
+      const left = await tryBatch(batch.slice(0, midpoint));
+      const right = await tryBatch(batch.slice(midpoint));
+      const leftVarbinds = left.varbinds || [];
+      const rightVarbinds = right.varbinds || [];
+      const error = left.error || right.error || null;
+      return {
+        unsupportedBatch: false,
+        error,
+        varbinds: [...leftVarbinds, ...rightVarbinds],
+      };
+    };
+
+    tryBatch(targetOids).then(resolve);
+  });
+
+  const snmpResponse = await getVarbindsWithFallback(oids);
+  const result = await (async () => {
+    const error = snmpResponse.error;
+    const varbinds = snmpResponse.varbinds;
+    if (error) {
+      session.close();
+      const errorCode = classifySnmpError(error);
+      const reason = errorCode === 'TIMEOUT'
+        ? 'SNMP agent did not respond before the request timeout'
+        : errorCode === 'AUTHENTICATION_FAILED'
+          ? 'SNMP authentication failed; verify the configured security credentials'
+          : 'SNMP collection failed';
+      return {
+        supported: true,
+        responded: errorCode === 'UNSUPPORTED',
+        errorCode,
+        reason: errorCode === 'UNSUPPORTED'
+          ? 'The SNMP agent responded, but one or more requested OIDs are unsupported'
+          : reason,
+        oidChecks: oids.map((oid) => ({
+          oid,
+          metricId: metricIdForOid(oid),
+          snmpVersion: device.snmpVersion || '2c',
+          collectedAt,
+          responseStatus: errorCode,
+          value: null,
+          unit: oid === '1.3.6.1.2.1.1.3.0' ? 'tim-ticks' : null,
           reason: errorCode === 'UNSUPPORTED'
-            ? 'The SNMP agent responded, but one or more requested OIDs are unsupported'
+            ? 'The SNMP agent does not expose this OID'
             : reason,
-          oidChecks: oids.map((oid) => ({
-            oid,
-            metricId: metricIdForOid(oid),
-            snmpVersion: device.snmpVersion || '2c',
-            collectedAt,
-            responseStatus: errorCode,
-            value: null,
-            unit: oid === '1.3.6.1.2.1.1.3.0' ? 'tim-ticks' : null,
-            reason: errorCode === 'UNSUPPORTED'
-              ? 'SNMPv1 request included an unsupported OID'
-              : reason,
-            deviceId,
-            interfaceId: Number.isInteger(ifIndex) && ifIndex > 0 ? String(ifIndex) : null,
-          })),
-        });
-        return;
-      }
+          deviceId,
+          interfaceId: Number.isInteger(ifIndex) && ifIndex > 0 ? String(ifIndex) : null,
+        })),
+      };
+    }
+    if (!varbinds) {
+      session.close();
+      return {
+        supported: true,
+        responded: false,
+        errorCode: 'COLLECTION_ERROR',
+        reason: 'SNMP collection returned no response',
+        oidChecks: [],
+      };
+    }
 
       const processResponse = async () => {
       const values = {};
@@ -301,7 +364,7 @@ async function collectSnmp(device, options = {}) {
       let highCapacityUnsupported = false;
       const oidChecks = [];
       for (const varbind of varbinds) {
-        const isError = snmp.isVarbindError(varbind);
+        const isError = snmp.isVarbindError(varbind) || varbind.snmpError === true;
         const oid = varbind.oid;
         const isHighSpeed = oid === `1.3.6.1.2.1.31.1.1.1.15.${ifIndex}`;
         const check = {
@@ -475,9 +538,9 @@ async function collectSnmp(device, options = {}) {
       session.close();
       return data;
       };
-      processResponse().then(resolve).catch((error) => {
+      return processResponse().catch((error) => {
         session.close();
-        resolve({
+        return {
           supported: true,
           responded: true,
           errorCode: 'COLLECTION_ERROR',
@@ -494,10 +557,9 @@ async function collectSnmp(device, options = {}) {
             deviceId,
             interfaceId: null,
           }],
-        });
+        };
       });
-    });
-  });
+  })();
 
   if (!result.supported || !result.ifIndex || result.inOctets === null || result.outOctets === null) {
     return result;
@@ -885,7 +947,7 @@ async function processDevice(
       jitter = computeJitter(rawProbes).jitterAvg;
     }
 
-    if (device.monitoringMethod === 'snmp' && !isEmergencyStopActive()) {
+    if (!isEmergencyStopActive()) {
       try {
         snmpData = await collectSnmp(device, { beforeRequest: () => rateLimiter.acquire() });
       } catch (error) {
@@ -904,12 +966,14 @@ async function processDevice(
       if (snmpData.supported) {
         incomingThroughputBps = snmpData.inBps ?? null;
         outgoingThroughputBps = snmpData.outBps ?? null;
-        if (!snmpData.countersSupported) reasonUnavailable = snmpData.reason;
+        if (!snmpData.countersSupported && !reasonUnavailable) {
+          reasonUnavailable = snmpData.reason;
+        }
       } else {
-        reasonUnavailable = snmpData.reason || 'SNMP telemetry is unavailable';
+        if (!reasonUnavailable) {
+          reasonUnavailable = snmpData.reason || 'SNMP telemetry is unavailable';
+        }
       }
-    } else if (device.monitoringMethod === 'snmp') {
-      reasonUnavailable = 'Device did not respond to ICMP; SNMP telemetry was not attempted';
     }
 
     if (device.configuredTcpPorts && device.configuredTcpPorts.length > 0) {
@@ -960,7 +1024,7 @@ async function processDevice(
       });
     }
 
-    const reachabilityEval = evaluateReachability({
+    reachabilityEval = evaluateReachability({
       icmp: { reachable: probe.reachable, packetLoss: probe.packetLoss, error: probe.error },
       tcp: tcpData,
       snmp: snmpData,
@@ -1243,11 +1307,11 @@ async function processDevice(
       explanation: healthResult.explanation,
     },
     reachability: {
-      confirmedMethod: snmpData?.responded ? 'snmp' : (reachable ? 'icmp' : 'none'),
+      confirmedMethod: reachabilityEval?.confirmedMethod || 'none',
       isReachable: Boolean(reachable),
-      methodsChecked: [device.monitoringMethod === 'snmp' ? 'snmp' : 'icmp'],
-      methodsResponding: reachable ? [snmpData?.responded ? 'snmp' : 'icmp'] : [],
-      reason: reachable ? `Reachable via ${snmpData?.responded ? 'SNMP' : 'ICMP'}` : 'Unreachable',
+      methodsChecked: reachabilityEval?.methodsChecked || [],
+      methodsResponding: reachabilityEval?.methodsResponding || [],
+      reason: reachabilityEval?.reason || (reachable ? 'Reachable' : 'Unreachable'),
     },
     metadata: trafficInterface?.metadata,
     raw: rawProbes.length > 0 ? { probes: rawProbes } : undefined,
@@ -1430,15 +1494,24 @@ function startMonitoring() {
       }
 
       const now = Date.now();
-      const [approvedSubnets, networkPolicySetting] = await Promise.all([
+      const [approvedSubnets, networkPolicySetting, activeCollectors] = await Promise.all([
         Subnet.find({ status: 'active', approvalStatus: 'approved' }).lean(),
         Setting.findOne({ key: 'NETWORK_AUTHORIZATION_POLICY' }),
+        Collector.find({ status: 'active' })
+          .select('_id lastHeartbeatAt lastReportAt status')
+          .lean(),
       ]);
-      const devices = await Device.find({
+      const assignedDevices = await Device.find({
         monitoringStatus: true,
         enrollmentStatus: 'approved',
-        collectorId: null,
       }).select('+snmpCommunity +snmpAuthKey +snmpPrivKey');
+      const collectorsById = new Map(activeCollectors.map((collector) => [
+        String(collector._id),
+        collector,
+      ]));
+      const devices = assignedDevices.filter((device) => (
+        shouldPollDeviceLocally(device, collectorsById, now)
+      ));
       const networkAuthorizationPolicy = getNetworkAuthorizationPolicy(networkPolicySetting?.value);
       const monitoringAllowlist = parseAllowlist(process.env.MONITORING_TARGET_ALLOWLIST);
       const dueDevices = devices.filter((device) => {
@@ -1536,4 +1609,6 @@ module.exports = {
   collectSnmp,
   classifySnmpError,
   testDeviceTelemetry,
+  isCollectorFresh,
+  shouldPollDeviceLocally,
 };

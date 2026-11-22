@@ -9,6 +9,7 @@ const icmpProbe = require('../utils/icmpProbe');
 const snmp = require('net-snmp');
 
 const originalMetricCreate = Metric.create;
+const originalAlertFind = Alert.find;
 const originalAlertUpdateMany = Alert.updateMany;
 const originalAlertFindOne = Alert.findOne;
 const originalAlertCreate = Alert.create;
@@ -40,6 +41,7 @@ let alertUpdateCount = 0;
 
 after(() => {
   Metric.create = originalMetricCreate;
+  Alert.find = originalAlertFind;
   Alert.updateMany = originalAlertUpdateMany;
   Alert.findOne = originalAlertFindOne;
   Alert.create = originalAlertCreate;
@@ -58,6 +60,16 @@ Metric.create = async (document) => {
   persistedMetrics.push(metric);
   return metric;
 };
+Alert.find = async () => [];
+Alert.findOne = async () => null;
+Alert.create = async (document) => ({
+  ...document,
+  _id: `alert-test-${++alertUpdateCount}`,
+  save: async () => {},
+});
+Alert.findById = () => ({
+  populate: async () => ({}),
+});
 Alert.updateMany = async () => {
   alertUpdateCount += 1;
   return { modifiedCount: 0 };

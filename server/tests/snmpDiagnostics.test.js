@@ -152,3 +152,53 @@ test('SNMP diagnostic polling returns the discovered IF-MIB interface inventory'
     { interfaceIndex, name, operationalStatus }
   )), [{ interfaceIndex: 5, name: 'eth5', operationalStatus: 1 }]);
 });
+
+test('SNMP collection preserves supported OIDs when a mixed GET contains an unsupported OID', async (t) => {
+  const originalCreateSession = snmp.createSession;
+  t.after(() => {
+    snmp.createSession = originalCreateSession;
+  });
+  snmp.createSession = () => ({
+    get(oids, callback) {
+      if (oids.includes('1.3.6.1.2.1.31.1.1.1.6.18')) {
+        callback({ message: 'NoSuchName: 1.3.6.1.2.1.31.1.1.1.6.18' });
+        return;
+      }
+      callback(null, oids.map((oid) => ({
+        oid,
+        value: oid === HARDWARE_OIDS.sysDescr ? 'Windows host'
+          : oid === HARDWARE_OIDS.sysUpTime ? 123_400
+            : oid === HARDWARE_OIDS.sysName ? 'SIDRAM'
+              : oid === '1.3.6.1.2.1.2.2.1.2.18' ? 'Ethernet'
+                : oid === '1.3.6.1.2.1.2.2.1.10.18' ? 100
+                  : oid === '1.3.6.1.2.1.2.2.1.16.18' ? 200
+                    : oid === '1.3.6.1.2.1.2.2.1.5.18' ? 1_000_000_000
+                      : oid === '1.3.6.1.2.1.31.1.1.1.10.18' ? 200
+                        : 0,
+      })));
+    },
+    subtree(oid, repetitions, feed, done) {
+      done(null);
+    },
+    close() {},
+  });
+
+  const result = await collectSnmp({
+    _id: 'device-mixed-snmp',
+    ipAddress: '192.168.26.34',
+    snmpVersion: '2c',
+    snmpCommunity: 'test-read-only',
+    snmpInterfaceIndex: 18,
+  });
+
+  assert.equal(result.responded, true);
+  assert.equal(result.identityVerified, true);
+  assert.equal(result.sysDescr, 'Windows host');
+  assert.equal(result.sysName, 'SIDRAM');
+  assert.equal(result.inOctets, 100);
+  assert.equal(result.outOctets, 200);
+  assert.ok(result.oidChecks.some(check => (
+    check.oid === '1.3.6.1.2.1.31.1.1.1.6.18'
+    && check.responseStatus === 'UNSUPPORTED'
+  )));
+});

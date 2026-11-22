@@ -34,11 +34,11 @@ const {
 const socketService = require('./socketService');
 
 const DISCOVERY_CONCURRENCY = Number.isInteger(Number(process.env.DISCOVERY_MAX_CONCURRENCY))
-  ? Math.min(4, Math.max(1, Number(process.env.DISCOVERY_MAX_CONCURRENCY)))
-  : 2;
+  ? Math.min(16, Math.max(1, Number(process.env.DISCOVERY_MAX_CONCURRENCY)))
+  : 8;
 const DISCOVERY_RATE_PER_SECOND = Number.isInteger(Number(process.env.DISCOVERY_MAX_PROBES_PER_SECOND))
-  ? Math.min(4, Math.max(1, Number(process.env.DISCOVERY_MAX_PROBES_PER_SECOND)))
-  : 2;
+  ? Math.min(32, Math.max(1, Number(process.env.DISCOVERY_MAX_PROBES_PER_SECOND)))
+  : 16;
 const activeControllers = new Map();
 const lastStartedAt = new Map();
 const startingSubnets = new Set();
@@ -385,9 +385,14 @@ async function runReservedDiscovery({
           }
           const neighbourEntry = neighbourTable.get(ipAddress) || null;
           const knownDevice = knownByIp.get(ipAddress);
-          const snmpIdentity = knownDevice?.monitoringMethod === 'snmp'
-            ? await configuredSnmpIdentity(knownDevice, rateLimiter, controller.signal)
-            : await probeDefaultSnmpIdentity(ipAddress, rateLimiter, controller.signal);
+          const likelyReachable = probe?.reachable === true
+            || tcpRes.reachable
+            || Boolean(neighbourEntry);
+          const snmpIdentity = likelyReachable
+            ? (knownDevice?.monitoringMethod === 'snmp'
+              ? await configuredSnmpIdentity(knownDevice, rateLimiter, controller.signal)
+              : await probeDefaultSnmpIdentity(ipAddress, rateLimiter, controller.signal))
+            : null;
           const reachability = evaluateReachability({
             icmp: probe,
             tcp: tcpRes,
@@ -629,6 +634,15 @@ async function runReservedDiscovery({
       duplicateCount,
       at: finishedAt.toISOString(),
     }));
+    emitDiscoveryProgress({
+      jobId: String(job._id),
+      subnetId: subnetKey,
+      cidr: approval.cidr,
+      checkedHosts,
+      totalHosts: approval.hosts.length,
+      respondingHosts: finalResults.length,
+      status: job.status,
+    });
 
     return {
       jobId: String(job._id),
@@ -650,6 +664,15 @@ async function runReservedDiscovery({
       job.errorMessage = 'Discovery job failed';
       await job.save();
       if (!finishRecorded) await recordSubnetDiscovery(subnet, job, 0, job.finishedAt);
+      emitDiscoveryProgress({
+        jobId: String(job._id),
+        subnetId: subnetKey,
+        cidr: subnet.cidr,
+        checkedHosts: job.checkedHosts,
+        totalHosts: job.totalHosts,
+        respondingHosts: job.respondingHosts,
+        status: job.status,
+      });
     }
     throw error;
   } finally {

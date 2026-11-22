@@ -12,7 +12,8 @@ const { recoverInterruptedDiscoveryJobs } = require('./services/discoveryService
 
 dotenv.config();
 
-const corsOrigin = createCorsOrigin(process.env.CLIENT_ORIGIN, process.env.NODE_ENV);
+const runtimeEnvironment = process.env.NODE_ENV || 'development';
+const corsOrigin = createCorsOrigin(process.env.CLIENT_ORIGIN, runtimeEnvironment);
 const app = express();
 const server = http.createServer(app);
 
@@ -51,7 +52,7 @@ const startServer = async () => {
   await recoverInterruptedDiscoveryJobs();
   if (shuttingDown) return;
   server.listen(PORT, () => {
-    console.log(`Server running in ${process.env.NODE_ENV} mode on port ${PORT}`);
+    console.log(`Server running in ${runtimeEnvironment} mode on port ${PORT}`);
     startMonitoring();
   });
 };

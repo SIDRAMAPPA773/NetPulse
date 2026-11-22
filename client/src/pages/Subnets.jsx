@@ -3,6 +3,7 @@ import { Plus, RefreshCw, Search, X } from 'lucide-react';
 import clsx from 'clsx';
 import api from '../services/api';
 import { getSocket } from '../services/socket';
+import { getActiveDiscoveryJob, isActiveDiscoveryStatus, isTerminalDiscoveryStatus } from '../services/discoveryState';
 import { AuthContext } from '../context/AuthContext';
 
 const EMPTY_FORM = {
@@ -138,10 +139,13 @@ const Subnets = () => {
         const { data } = await api.get('/devices/discovery/jobs');
         if (!active) return;
         setDiscoveryJobs(data);
-        const runningJob = data.find(job => job.status === 'running');
-        if (runningJob && !discoverySubnetId) {
+        const runningJob = getActiveDiscoveryJob(data);
+        if (runningJob) {
           setDiscoverySubnetId(String(runningJob.subnet));
           setDiscoveryProgress(runningJob);
+        } else {
+          setDiscoverySubnetId(null);
+          setDiscoveryProgress(null);
         }
       } catch (error) {
         if (active) console.error('Discovery history could not be loaded', error);
@@ -152,12 +156,15 @@ const Subnets = () => {
     const socket = getSocket();
     const onProgress = (progress) => {
       if (!active) return;
-      setDiscoveryProgress(progress);
       setDiscoveryJobs(previous => previous.map(job => String(job._id) === String(progress.jobId)
         ? { ...job, ...progress }
         : job));
-      if (progress.status === 'running' || progress.status === 'cancelling') {
+      if (isActiveDiscoveryStatus(progress.status)) {
+        setDiscoveryProgress(progress);
         setDiscoverySubnetId(String(progress.subnetId));
+      } else if (isTerminalDiscoveryStatus(progress.status)) {
+        setDiscoverySubnetId(null);
+        setDiscoveryProgress(null);
       }
     };
     socket?.on('discoveryProgress', onProgress);
@@ -166,7 +173,7 @@ const Subnets = () => {
       window.clearInterval(timer);
       socket?.off('discoveryProgress', onProgress);
     };
-  }, [isAdmin, discoverySubnetId]);
+  }, [isAdmin]);
 
   const openCreate = () => {
     setEditingSubnet(null);
