@@ -2,13 +2,13 @@
 
 This standalone Node.js process performs a bounded ICMP scan of one explicitly
 authorized RFC1918 IPv4 subnet, then sends a heartbeat and one observation for
-each usable address to the configured backend. It uses only Node.js built-ins;
-no package installation is required.
+each usable address to the configured backend. It supports Windows and Linux
+and uses only Node.js built-ins; no package installation is required.
 
 ## Requirements and configuration
 
-- Linux with Node.js 18 or newer and the `ping` utility available to the service
-  account.
+- Windows or Linux with Node.js 18 or newer and the system `ping` utility
+  available to the service account.
 - An outbound network route to a trusted backend HTTPS endpoint. The backend
   certificate and hostname must validate normally; do not disable TLS
   verification or point the collector at an untrusted/intercepting endpoint.
@@ -24,6 +24,10 @@ no package installation is required.
 - Optional `NETPULSE_INTERVAL_SECONDS` (default `60`, minimum `15`, maximum
   `3600`), `NETPULSE_SCAN_CONCURRENCY` (default `16`, maximum `32`), and
   `NETPULSE_SCAN_RATE` (default `20`, maximum `50` probes/second).
+- For local development only, `NETPULSE_ALLOW_INSECURE_LOCALHOST=true` permits
+  an `http://localhost`, `http://127.0.0.1`, or `http://[::1]` backend when
+  `NODE_ENV=development`. The token stays on the same host. This option
+  does not allow HTTP to another machine and is rejected in production.
 
 Provision secrets out of band using the host's secret manager or a root-owned
 environment file. Do not put live tokens in shell history, source control, or
@@ -43,7 +47,29 @@ Missing or invalid required configuration causes a clear startup error and a
 nonzero exit. `npm start` is also available without installing dependencies.
 The collector handles `SIGINT` and `SIGTERM` for orderly shutdown.
 
-## systemd-like operation
+For a same-computer development setup, point the agent at the loopback backend
+and explicitly enable the development-only HTTP exception. In PowerShell:
+
+```powershell
+$env:NODE_ENV = 'development'
+$env:NETPULSE_BACKEND_URL = 'http://127.0.0.1:5000'
+$env:NETPULSE_ALLOW_INSECURE_LOCALHOST = 'true'
+$env:NETPULSE_SUBNET_CIDR = '<exact-approved-cidr>'
+$secureToken = Read-Host 'Collector token' -AsSecureString
+$env:NETPULSE_TOKEN = (New-Object System.Net.NetworkCredential('', $secureToken)).Password
+node index.js
+Remove-Item Env:\NETPULSE_TOKEN
+```
+
+On a different machine, use a reachable HTTPS backend with a valid
+certificate; `localhost` would refer to the agent machine, not the NetPulse
+server. Do not set `NETPULSE_ALLOW_INSECURE_LOCALHOST` there.
+
+On Windows, `ping` is invoked with Windows command-line options. Linux uses the
+standard Linux `ping` options. Keep the token in a secret manager or a
+restricted environment file; do not put it in source control or shell history.
+
+## Linux systemd-like operation
 
 Install this directory at a fixed path such as `/opt/netpulse-collector` and
 adapt the service account, environment file, and paths to the host's policy:

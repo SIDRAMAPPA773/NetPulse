@@ -9,7 +9,6 @@ import {
   Map,
   Network,
   Radio,
-  RadioTower,
   Server,
   Settings,
   X
@@ -26,7 +25,6 @@ const Sidebar = ({ mobileOpen, setMobileOpen }) => {
         { name: 'Overview', path: '/', icon: LayoutDashboard },
         { name: 'Devices', path: '/devices', icon: Server },
         { name: 'Subnets', path: '/subnets', icon: Network },
-        ...(user?.role === 'admin' ? [{ name: 'Site Collectors', path: '/collectors', icon: RadioTower }] : []),
         { name: 'Topology', path: '/network-map', icon: Map },
       ]
     },

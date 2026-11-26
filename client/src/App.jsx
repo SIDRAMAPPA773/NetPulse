@@ -14,7 +14,6 @@ const Alerts = lazy(() => import('./pages/Alerts'));
 const Reports = lazy(() => import('./pages/Reports'));
 const Settings = lazy(() => import('./pages/Settings'));
 const Subnets = lazy(() => import('./pages/Subnets'));
-const Collectors = lazy(() => import('./pages/Collectors'));
 
 const PageLoading = () => (
   <div className="flex min-h-[50vh] items-center justify-center" role="status" aria-live="polite">
@@ -30,11 +29,11 @@ const App = () => {
         <Suspense fallback={<PageLoading />}>
           <Routes>
             <Route path="/login" element={<Login />} />
+            <Route path="/signup" element={<Login />} />
             <Route path="/" element={<MainLayout />}>
               <Route index element={<Dashboard />} />
               <Route path="devices" element={<Devices />} />
               <Route path="subnets" element={<Subnets />} />
-              <Route path="collectors" element={<Collectors />} />
               <Route path="devices/:id" element={<DeviceDetails />} />
               <Route path="network-map" element={<NetworkMap />} />
               <Route path="performance" element={<Performance />} />

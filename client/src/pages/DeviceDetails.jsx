@@ -28,6 +28,7 @@ import {
 import { format } from 'date-fns';
 import clsx from 'clsx';
 import { AuthContext } from '../context/AuthContext';
+import { describeSnmpOid } from '../services/snmpOidDescription';
 
 const formatBitRate = (value) => {
   if (value === null || value === undefined || !Number.isFinite(value)) return 'Not collected';
@@ -328,6 +329,9 @@ const DeviceDetails = () => {
       }
       : null
   );
+  const availableOidChecks = telemetryDiagnostics?.checks?.filter(
+    (check) => check.responseStatus === 'AVAILABLE',
+  ) || [];
   const snmpPollStatus = latestMetric.snmp
     ? latestMetric.snmp.responded
       ? 'AVAILABLE'
@@ -583,22 +587,38 @@ const DeviceDetails = () => {
         </div>
         {telemetryDiagnostics?.checks?.length > 0 && (
           <div className="overflow-x-auto border-t border-slate-100 pt-3">
-            <h3 className="mb-2 text-xs font-bold text-slate-700">Supported OID checks</h3>
-            <table className="w-full min-w-[560px] text-left text-[11px]">
-              <thead className="text-slate-500">
-                <tr><th className="pb-2 pr-3">OID</th><th className="pb-2 pr-3">Result</th><th className="pb-2 pr-3">Value</th><th className="pb-2">Interface</th></tr>
-              </thead>
-              <tbody>
-                {telemetryDiagnostics.checks.map((check, index) => (
-                  <tr key={`${check.oid}-${index}`} className="border-t border-slate-100">
-                    <td className="py-2 pr-3 font-mono">{check.oid}</td>
-                    <td className="py-2 pr-3">{check.responseStatus}</td>
-                    <td className="py-2 pr-3">{check.value ?? check.reason ?? 'No value returned'}</td>
-                    <td className="py-2">{check.interfaceId || 'System'}</td>
+            <h3 className="text-xs font-bold text-slate-700">
+              Available SNMP OID checks ({availableOidChecks.length})
+            </h3>
+            <p className="mb-2 mt-1 text-[11px] text-slate-500">
+              Only OIDs that returned an available value are listed. Unsupported and failed checks are omitted.
+            </p>
+            {availableOidChecks.length > 0 ? (
+              <table className="w-full min-w-[700px] text-left text-[11px]">
+                <thead className="text-slate-500">
+                  <tr>
+                    <th className="pb-2 pr-3">OID</th>
+                    <th className="pb-2 pr-3">What it reads</th>
+                    <th className="pb-2 pr-3">Value</th>
+                    <th className="pb-2">Interface</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {availableOidChecks.map((check, index) => (
+                    <tr key={`${check.oid}-${index}`} className="border-t border-slate-100">
+                      <td className="py-2 pr-3 font-mono text-slate-700">{check.oid}</td>
+                      <td className="max-w-sm py-2 pr-3 text-slate-600">{describeSnmpOid(check)}</td>
+                      <td className="py-2 pr-3">{check.value ?? 'No value returned'}</td>
+                      <td className="py-2">{check.interfaceId || 'System'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                No OIDs returned an available value in this test.
+              </p>
+            )}
           </div>
         )}
       </section>

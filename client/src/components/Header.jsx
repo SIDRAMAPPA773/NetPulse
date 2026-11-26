@@ -17,7 +17,6 @@ const pageMeta = {
   '/': { title: 'Overview', desc: 'Network health and activity' },
   '/devices': { title: 'Devices', desc: 'Monitor enrolled devices' },
   '/subnets': { title: 'Subnets', desc: 'Manage approved networks' },
-  '/collectors': { title: 'Site collectors', desc: 'Manage remote collectors' },
   '/network-map': { title: 'Topology', desc: 'View network devices' },
   '/performance': { title: 'Performance', desc: 'Latency and availability trends' },
   '/traffic': { title: 'Traffic', desc: 'Interface throughput' },

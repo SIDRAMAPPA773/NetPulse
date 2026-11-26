@@ -151,6 +151,34 @@ const revokeCollector = async (req, res) => {
   }
 };
 
+const rotateCollectorToken = async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid collector ID' });
+    }
+    const collector = await Collector.findById(req.params.id);
+    if (!collector) return res.status(404).json({ message: 'Collector not found' });
+    if (collector.status !== 'active') {
+      return res.status(409).json({ message: 'Only an active collector can receive a new token' });
+    }
+
+    const token = createCollectorToken();
+    collector.tokenHash = hashCollectorToken(token);
+    await collector.save();
+    console.info(JSON.stringify({
+      event: 'collector.token_rotated',
+      actorId: String(req.user._id),
+      collectorId: String(collector._id),
+      subnetId: String(collector.subnet),
+      at: new Date().toISOString(),
+    }));
+    return res.json({ message: 'Collector token rotated', collector: publicCollector(collector), token });
+  } catch (error) {
+    console.error('Collector token rotation failed:', error.name || 'UnknownError');
+    return res.status(500).json({ message: 'Unable to rotate collector token' });
+  }
+};
+
 const collectorHeartbeat = async (req, res) => {
   try {
     const body = req.body;
@@ -353,4 +381,5 @@ module.exports = {
   listCollectors,
   publicCollector,
   revokeCollector,
+  rotateCollectorToken,
 };

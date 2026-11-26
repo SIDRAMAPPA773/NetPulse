@@ -5,6 +5,7 @@ const userSchema = new mongoose.Schema({
   name: { type: String, required: true, trim: true, minlength: 1, maxlength: 120 },
   email: { type: String, required: true, unique: true, lowercase: true, trim: true, maxlength: 254 },
   password: { type: String, required: true, minlength: 12 },
+  googleId: { type: String, unique: true, sparse: true },
   role: { type: String, enum: ['admin', 'viewer'], default: 'viewer' },
 }, { timestamps: true });
 

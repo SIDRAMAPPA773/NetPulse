@@ -1,6 +1,7 @@
 'use strict';
 
 const { spawn } = require('node:child_process');
+const http = require('node:http');
 const https = require('node:https');
 const { URL } = require('node:url');
 const { version: agentVersion } = require('./package.json');
@@ -14,6 +15,10 @@ const HTTP_TIMEOUT_MS = 10_000;
 const PING_TIMEOUT_MS = 2_500;
 const MAX_HTTP_RESPONSE_BYTES = 64 * 1024;
 const MAX_PING_OUTPUT_BYTES = 64 * 1024;
+
+function isLoopbackHost(hostname) {
+  return ['localhost', '127.0.0.1', '::1', '[::1]'].includes(hostname.toLowerCase());
+}
 
 function configError(message) {
   return new Error(`Collector configuration error: ${message}`);
@@ -140,17 +145,21 @@ function loadConfig(env = process.env) {
   try {
     parsedBaseUrl = new URL(rawBaseUrl);
   } catch {
-    throw configError('NETPULSE_BACKEND_URL must be a valid HTTPS URL.');
+    throw configError('NETPULSE_BACKEND_URL must be a valid HTTPS URL or an explicitly enabled loopback HTTP URL.');
   }
+  const allowLocalHttp = parsedBaseUrl.protocol === 'http:'
+    && isLoopbackHost(parsedBaseUrl.hostname)
+    && env.NETPULSE_ALLOW_INSECURE_LOCALHOST === 'true'
+    && String(env.NODE_ENV || '').toLowerCase() === 'development';
   if (
-    parsedBaseUrl.protocol !== 'https:' ||
+    (parsedBaseUrl.protocol !== 'https:' && !allowLocalHttp) ||
     !parsedBaseUrl.hostname ||
     parsedBaseUrl.username ||
     parsedBaseUrl.password ||
     parsedBaseUrl.search ||
     parsedBaseUrl.hash
   ) {
-    throw configError('NETPULSE_BACKEND_URL must be an HTTPS origin/base URL without credentials, query, or fragment.');
+    throw configError('NETPULSE_BACKEND_URL must be an HTTPS origin/base URL without credentials, query, or fragment. HTTP is allowed only for loopback when NODE_ENV=development and NETPULSE_ALLOW_INSECURE_LOCALHOST=true.');
   }
 
   const basePath = parsedBaseUrl.pathname.replace(/\/+$/, '');
@@ -208,12 +217,22 @@ function parsePingLatency(output) {
   return Number.isFinite(latency) && latency >= 0 && latency <= 60_000 ? latency : null;
 }
 
+function getPingArguments(platform, ipAddress, timeoutMs = 1000) {
+  if (platform === 'win32') {
+    return ['-n', '1', '-w', String(timeoutMs), ipAddress];
+  }
+  if (platform === 'darwin') {
+    return ['-n', '-c', '1', '-W', String(timeoutMs), ipAddress];
+  }
+  return ['-n', '-c', '1', '-W', String(Math.max(1, Math.ceil(timeoutMs / 1000))), ipAddress];
+}
+
 function pingHost(ipAddress, options = {}) {
   const timeoutMs = options.timeoutMs || PING_TIMEOUT_MS;
   return new Promise((resolve, reject) => {
     let child;
     try {
-      child = spawn('ping', ['-n', '-c', '1', '-W', '1', ipAddress], {
+      child = spawn('ping', getPingArguments(options.platform || process.platform, ipAddress), {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
     } catch (error) {
@@ -265,8 +284,13 @@ function postJson(url, payload, token, options = {}) {
   const timeoutMs = options.timeoutMs || HTTP_TIMEOUT_MS;
   const maxResponseBytes = options.maxResponseBytes || MAX_HTTP_RESPONSE_BYTES;
   const body = Buffer.from(JSON.stringify(payload));
+  const parsedUrl = new URL(url);
+  const transport = parsedUrl.protocol === 'https:' ? https : parsedUrl.protocol === 'http:' ? http : null;
+  if (!transport) {
+    return Promise.reject(new Error('Backend URL must use HTTP or HTTPS.'));
+  }
   return new Promise((resolve, reject) => {
-    const request = https.request(url, {
+    const request = transport.request(parsedUrl, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
@@ -330,6 +354,7 @@ class SiteCollector {
   async scan() {
     const targets = this.config.subnet.targets;
     const observations = new Array(targets.length);
+    let pingFailureLogged = false;
     let cursor = 0;
 
     const worker = async () => {
@@ -341,7 +366,12 @@ class SiteCollector {
         let result;
         try {
           result = await this.ping(ipAddress, { timeoutMs: PING_TIMEOUT_MS });
-        } catch {
+        } catch (error) {
+          if (!pingFailureLogged) {
+            const reason = error.code || error.message || 'unknown error';
+            this.logger.warn(`ICMP ping command failed (${reason}); failed probes will be reported as unreachable.`);
+            pingFailureLogged = true;
+          }
           result = { reachable: false, latencyMs: null };
         }
 
@@ -366,6 +396,7 @@ class SiteCollector {
   }
 
   async postWithRetry(url, payload) {
+    let lastError;
     for (let attempt = 0; attempt < MAX_RETRY_ATTEMPTS; attempt += 1) {
       try {
         await this.http(url, payload, this.config.token, {
@@ -373,12 +404,18 @@ class SiteCollector {
           maxResponseBytes: MAX_HTTP_RESPONSE_BYTES,
         });
         return true;
-      } catch {
+      } catch (error) {
+        lastError = error;
         if (attempt + 1 < MAX_RETRY_ATTEMPTS) {
           await this.sleep(Math.min(250 * (2 ** attempt), 2000));
         }
       }
     }
+    const endpoint = new URL(url).pathname.split('/').filter(Boolean).pop() || 'backend';
+    const reason = lastError && (lastError.code || lastError.message)
+      ? `${lastError.code ? `${lastError.code}: ` : ''}${lastError.message || ''}`
+      : 'unknown error';
+    this.logger.warn(`Collector request to ${endpoint} failed after ${MAX_RETRY_ATTEMPTS} attempts: ${reason}`);
     return false;
   }
 
@@ -403,9 +440,7 @@ class SiteCollector {
       subnetCidr: this.config.subnet.canonical,
       activeTargets,
     };
-    if (!(await this.postWithRetry(this.config.heartbeatUrl, heartbeat))) {
-      this.logger.warn('Collector heartbeat failed after bounded retries.');
-    }
+    await this.postWithRetry(this.config.heartbeatUrl, heartbeat);
 
     if (this.reportQueue.length >= MAX_REPORT_QUEUE) {
       this.reportQueue.shift();
@@ -420,8 +455,9 @@ class SiteCollector {
       const startedAt = Date.now();
       try {
         await this.runCycle();
-      } catch {
-        this.logger.warn('Collector cycle failed; it will retry at the next interval.');
+      } catch (error) {
+        const reason = error && typeof error.message === 'string' ? error.message : 'unknown error';
+        this.logger.warn(`Collector cycle failed (${reason}); it will retry at the next interval.`);
       }
       const waitMs = Math.max(0, this.config.intervalMs - (Date.now() - startedAt));
       if (waitMs > 0) {
@@ -463,6 +499,7 @@ module.exports = {
   MAX_REPORT_QUEUE,
   SiteCollector,
   ipv4ToNumber,
+  getPingArguments,
   loadConfig,
   numberToIpv4,
   parseCidr,

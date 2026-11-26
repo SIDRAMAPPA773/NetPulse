@@ -14,6 +14,7 @@ const {
   collectorHeartbeat,
   createCollector,
   revokeCollector,
+  rotateCollectorToken,
 } = require('../controllers/collectorController');
 
 function makeResponse() {
@@ -162,6 +163,43 @@ test('revoking a collector releases its device assignments idempotently', async 
     filter: { collectorId: collector._id },
     update: { $set: { collectorId: null } },
   });
+});
+
+test('rotating an active collector token invalidates the old token and reveals the replacement once', async (t) => {
+  const originalFindById = Collector.findById;
+  const originalInfo = console.info;
+  const collector = {
+    _id: new mongoose.Types.ObjectId(),
+    subnet: new mongoose.Types.ObjectId(),
+    status: 'active',
+    tokenHash: hashCollectorToken('old-token'),
+    save: async function save() {},
+    toObject() {
+      return {
+        _id: this._id,
+        status: this.status,
+        tokenHash: this.tokenHash,
+      };
+    },
+  };
+  t.after(() => {
+    Collector.findById = originalFindById;
+    console.info = originalInfo;
+  });
+  Collector.findById = async () => collector;
+  console.info = () => {};
+
+  const response = makeResponse();
+  await rotateCollectorToken({
+    params: { id: String(collector._id) },
+    user: { _id: new mongoose.Types.ObjectId() },
+  }, response);
+
+  assert.equal(response.statusCode, undefined);
+  assert.equal(response.body.message, 'Collector token rotated');
+  assert.equal(response.body.collector.tokenHash, undefined);
+  assert.equal(collector.tokenHash, hashCollectorToken(response.body.token));
+  assert.notEqual(collector.tokenHash, hashCollectorToken('old-token'));
 });
 
 test('collector reports persist bounded telemetry and use the shared failure hysteresis', async (t) => {
