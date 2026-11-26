@@ -30,10 +30,7 @@ import {
   Cpu,
   Layers,
   Radio,
-  Globe,
   AlertTriangle,
-  RefreshCw,
-  Search,
   Check
 } from 'lucide-react';
 import { format } from 'date-fns';

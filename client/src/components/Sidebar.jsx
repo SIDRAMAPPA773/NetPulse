@@ -1,16 +1,17 @@
 import React, { useContext } from 'react';
 import { NavLink } from 'react-router-dom';
 import { 
-  LayoutDashboard, 
-  Server, 
-  Activity, 
-  AlertTriangle, 
-  Settings, 
-  Network, 
-  ArrowLeftRight, 
+  Activity,
+  AlertTriangle,
+  ArrowLeftRight,
   FileText,
+  LayoutDashboard,
+  Map,
+  Network,
   Radio,
   RadioTower,
+  Server,
+  Settings,
   X
 } from 'lucide-react';
 import clsx from 'clsx';
@@ -20,51 +21,43 @@ const Sidebar = ({ mobileOpen, setMobileOpen }) => {
   const { user } = useContext(AuthContext);
   const navSections = [
     {
-      title: 'COMMAND & CONTROL',
+      title: 'Monitor',
       items: [
-        { name: 'Live Overview', path: '/', icon: LayoutDashboard, badge: 'Live' },
-        { name: 'Device Inventory', path: '/devices', icon: Server },
-        { name: 'Subnet Management', path: '/subnets', icon: Network },
+        { name: 'Overview', path: '/', icon: LayoutDashboard },
+        { name: 'Devices', path: '/devices', icon: Server },
+        { name: 'Subnets', path: '/subnets', icon: Network },
         ...(user?.role === 'admin' ? [{ name: 'Site Collectors', path: '/collectors', icon: RadioTower }] : []),
-        { name: 'Topology Map', path: '/network-map', icon: Network },
+        { name: 'Topology', path: '/network-map', icon: Map },
       ]
     },
     {
-      title: 'TELEMETRY & FLOWS',
+      title: 'Analyze',
       items: [
         { name: 'Performance', path: '/performance', icon: Activity },
-        { name: 'Traffic Analytics', path: '/traffic', icon: ArrowLeftRight },
-        { name: 'Incident Alerts', path: '/alerts', icon: AlertTriangle },
+        { name: 'Traffic', path: '/traffic', icon: ArrowLeftRight },
+        { name: 'Alerts', path: '/alerts', icon: AlertTriangle },
       ]
     },
     {
-      title: 'MANAGEMENT',
+      title: 'Manage',
       items: [
-        { name: 'Audit Reports', path: '/reports', icon: FileText },
-        { name: 'Engine Settings', path: '/settings', icon: Settings },
+        { name: 'Reports', path: '/reports', icon: FileText },
+        { name: 'Settings', path: '/settings', icon: Settings },
       ]
     }
   ];
 
   const content = (
-    <div className="flex flex-col h-full bg-white border-r border-slate-200 shadow-xs">
+    <div className="flex h-full flex-col border-r border-slate-200 bg-white">
       {/* Brand Header */}
-      <div className="h-20 flex items-center justify-between px-6 border-b border-slate-200 shrink-0">
+      <div className="flex h-[4.25rem] shrink-0 items-center justify-between border-b border-slate-200 px-5">
         <div className="flex items-center gap-3">
-          <div className="relative flex items-center justify-center w-10 h-10 rounded-xl bg-gradient-to-tr from-sky-600 via-blue-600 to-indigo-600 shadow-md">
-            <Radio className="w-5 h-5 text-white animate-pulse" />
-            <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white animate-ping" />
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-700 text-white">
+            <Radio className="h-[18px] w-[18px]" />
           </div>
           <div>
-            <div className="flex items-center gap-1.5">
-              <span className="text-lg font-extrabold tracking-tight text-slate-900">
-                PulseNet
-              </span>
-              <span className="px-1.5 py-0.5 text-[10px] font-bold tracking-widest uppercase bg-sky-50 text-sky-700 border border-sky-200 rounded">
-                NOC
-              </span>
-            </div>
-            <p className="text-[11px] text-slate-500 font-medium">Enterprise Observability</p>
+            <span className="text-base font-bold tracking-tight text-slate-900">PulseNet</span>
+            <p className="text-[11px] text-slate-500">Network monitoring</p>
           </div>
         </div>
 
@@ -72,21 +65,22 @@ const Sidebar = ({ mobileOpen, setMobileOpen }) => {
         {setMobileOpen && (
           <button 
             onClick={() => setMobileOpen(false)}
-            className="md:hidden text-slate-400 hover:text-slate-700 p-1 rounded-lg"
+            className="rounded-lg p-2 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 md:hidden"
+            aria-label="Close navigation"
           >
-            <X className="w-5 h-5" />
+            <X className="h-5 w-5" />
           </button>
         )}
       </div>
 
       {/* Nav Menu */}
-      <nav className="flex-1 overflow-y-auto px-4 py-5 space-y-6">
-        {navSections.map((section, idx) => (
-          <div key={idx} className="space-y-1.5">
-            <h3 className="px-3 text-[10px] font-bold tracking-widest uppercase text-slate-400">
+      <nav aria-label="Main navigation" className="flex-1 space-y-5 overflow-y-auto px-3 py-5">
+        {navSections.map((section) => (
+          <div key={section.title} className="space-y-2">
+            <h3 className="px-3 text-[11px] font-semibold text-slate-400">
               {section.title}
             </h3>
-            <div className="space-y-1">
+            <div className="space-y-0.5">
               {section.items.map((item) => (
                 <NavLink
                   key={item.name}
@@ -94,34 +88,20 @@ const Sidebar = ({ mobileOpen, setMobileOpen }) => {
                   onClick={() => setMobileOpen && setMobileOpen(false)}
                   className={({ isActive }) =>
                     clsx(
-                      'group relative flex items-center justify-between px-3.5 py-2.5 rounded-xl font-medium text-sm transition-all duration-200',
+                      'group flex items-center gap-3 rounded-lg px-3 py-2.5 text-[13px] font-medium transition-colors',
                       isActive
-                        ? 'bg-sky-50 text-sky-700 font-bold border border-sky-200/80 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/70 border border-transparent'
+                        ? 'bg-sky-50 text-sky-800'
+                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                     )
                   }
                 >
                   {({ isActive }) => (
                     <>
-                      <div className="flex items-center gap-3">
-                        <item.icon className={clsx(
-                          "w-4 h-4 transition-transform group-hover:scale-110",
-                          isActive ? "text-sky-600" : "text-slate-400 group-hover:text-slate-600"
-                        )} />
-                        <span>{item.name}</span>
-                      </div>
-
-                      {item.badge && (
-                        <span className="flex items-center gap-1 px-2 py-0.5 text-[10px] font-bold rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                          {item.badge}
-                        </span>
-                      )}
-
-                      {/* Active indicator bar */}
-                      {isActive && (
-                        <span className="absolute left-0 top-2 bottom-2 w-1 bg-sky-600 rounded-r-full" />
-                      )}
+                      <item.icon className={clsx(
+                        'h-[17px] w-[17px] shrink-0 transition-colors',
+                        isActive ? 'text-sky-700' : 'text-slate-400 group-hover:text-slate-600'
+                      )} />
+                      <span>{item.name}</span>
                     </>
                   )}
                 </NavLink>
@@ -131,43 +111,23 @@ const Sidebar = ({ mobileOpen, setMobileOpen }) => {
         ))}
       </nav>
 
-      {/* Telemetry Status Widget */}
-      <div className="p-4 border-t border-slate-200 bg-slate-50/50">
-        <div className="p-3.5 rounded-xl bg-white border border-slate-200 shadow-xs space-y-2">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <span className="relative flex h-2.5 w-2.5">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
-              </span>
-              <span className="text-xs font-bold text-slate-800">Engine Online</span>
-            </div>
-            <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
-              10s TICK
-            </span>
-          </div>
-
-          <div className="space-y-1 text-[11px] text-slate-500 border-t border-slate-100 pt-2 font-mono flex justify-between">
-            <span>Protocol:</span>
-            <span className="text-sky-700 font-semibold">ICMP + SNMPv2</span>
-          </div>
-        </div>
-      </div>
     </div>
   );
 
   return (
     <>
       {/* Desktop Persistent Sidebar */}
-      <aside className="w-64 hidden md:block shrink-0 h-full z-20">
+      <aside className="hidden h-full w-60 shrink-0 md:block">
         {content}
       </aside>
 
       {/* Mobile Drawer Overlay */}
       {mobileOpen && (
         <div className="fixed inset-0 z-50 md:hidden flex">
-          <div 
-            className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs transition-opacity"
+          <button
+            type="button"
+            aria-label="Close navigation"
+            className="fixed inset-0 cursor-default bg-slate-950/30"
             onClick={() => setMobileOpen(false)}
           />
           <div className="relative w-72 max-w-xs h-full z-10 shadow-2xl">

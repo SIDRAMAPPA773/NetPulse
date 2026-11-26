@@ -55,25 +55,16 @@ code, kbd, samp, pre, .font-mono {
 }
 
 /* Light Mode Cards & Surfaces */
-.glass-panel {
-  background: rgba(255, 255, 255, 0.95);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid #e2e8f0;
-  box-shadow: 0 4px 20px -4px rgba(0, 0, 0, 0.05);
-}
-
 .glass-card {
   background: #ffffff;
   border: 1px solid #e2e8f0;
   box-shadow: 0 2px 8px -2px rgba(0, 0, 0, 0.04), 0 1px 3px 0 rgba(0, 0, 0, 0.03);
-  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 .glass-card:hover {
   border-color: #93c5fd;
-  box-shadow: 0 10px 25px -5px rgba(2, 132, 199, 0.1), 0 4px 10px -2px rgba(0, 0, 0, 0.04);
-  transform: translateY(-2px);
+  box-shadow: 0 5px 16px -6px rgba(2, 132, 199, 0.16), 0 2px 5px -2px rgba(0, 0, 0, 0.05);
 }
 
 .glass-card-static {

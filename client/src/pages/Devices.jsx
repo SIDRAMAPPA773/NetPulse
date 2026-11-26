@@ -139,7 +139,6 @@ const Devices = () => {
   const [networkInterfaces, setNetworkInterfaces] = useState([]);
   const [discoveryProgress, setDiscoveryProgress] = useState(null);
   const [discoveryJobId, setDiscoveryJobId] = useState(null);
-  const [discoveryJobs, setDiscoveryJobs] = useState([]);
   const [selectedDiscoveryCidr, setSelectedDiscoveryCidr] = useState('');
   const [detectingInterfaces, setDetectingInterfaces] = useState(false);
   const [interfaceDetectionError, setInterfaceDetectionError] = useState('');
@@ -169,9 +168,6 @@ const Devices = () => {
 
   useEffect(() => {
     fetchDevices();
-    api.get('/devices/discovery/jobs')
-      .then(({ data }) => setDiscoveryJobs(data || []))
-      .catch(() => {});
 
     const socket = getSocket();
     const handleDeviceUpdated = (updatedDevice) => {
@@ -210,7 +206,6 @@ const Devices = () => {
       try {
         const { data } = await api.get('/devices/discovery/jobs');
         if (!active) return;
-        setDiscoveryJobs(data || []);
         const job = (data || []).find(item => String(item._id) === String(discoveryJobId));
         if (!job) return;
         setDiscoveryProgress(job);
@@ -318,7 +313,6 @@ const Devices = () => {
       setNetworkInterfaces(data.interfaces);
       setSelectedDiscoveryCidr(data.interfaces.find(item => item.discoveryApproved)?.discoveryCidr || '');
       const jobsRes = await api.get('/devices/discovery/jobs');
-      setDiscoveryJobs(jobsRes.data || []);
       const runningJob = (jobsRes.data || []).find(job => job.status === 'running');
       if (runningJob) {
         setDiscoveryJobId(String(runningJob._id));
