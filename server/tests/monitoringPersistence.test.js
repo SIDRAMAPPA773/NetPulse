@@ -23,6 +23,7 @@ const originalAllowlist = process.env.MONITORING_TARGET_ALLOWLIST;
 const emissions = [];
 const persistedMetrics = [];
 let probeCount = 0;
+let downDeviceMonitoringMode = 'all_devices';
 let nextProbeResult = {
   reachable: true,
   rttAvg: 23.5,
@@ -77,6 +78,7 @@ Alert.updateMany = async () => {
 Setting.find = async () => [
   { key: 'SIMULATION_MODE', value: false },
   { key: 'EMERGENCY_STOP', value: false },
+  { key: 'DOWN_DEVICE_MONITORING_MODE', value: downDeviceMonitoringMode },
 ];
 Subnet.find = () => ({
   lean: async () => [{
@@ -132,6 +134,72 @@ test('real authorized ICMP results are persisted with measured values and timest
   assert.equal(saved.raw.probes.length, 2);
   assert.ok(saved.observationWindowStart instanceof Date);
   assert.ok(saved.observationWindowEnd instanceof Date);
+});
+
+test('UP-only policy keeps ICMP recovery checks but skips other telemetry for down devices', async (t) => {
+  process.env.MONITORING_TARGET_ALLOWLIST = '10.38.27.142';
+  const previousMode = downDeviceMonitoringMode;
+  const previousProbeResult = nextProbeResult;
+  const originalCreateSession = snmp.createSession;
+  let snmpSessionCount = 0;
+  snmp.createSession = () => {
+    snmpSessionCount += 1;
+    throw new Error('SNMP collection should be skipped');
+  };
+  t.after(async () => {
+    downDeviceMonitoringMode = previousMode;
+    nextProbeResult = previousProbeResult;
+    snmp.createSession = originalCreateSession;
+    await updateSettingsCache();
+  });
+
+  downDeviceMonitoringMode = 'up_devices_only';
+  nextProbeResult = {
+    reachable: false,
+    rttAvg: null,
+    rttMin: null,
+    rttMax: null,
+    rttStddev: null,
+    packetLoss: 100,
+    availability: 0,
+    probeCount: 1,
+    probes: [{ success: false, rttMs: null }],
+  };
+  await updateSettingsCache();
+
+  const previousProbeCount = probeCount;
+  const device = {
+    _id: 'device-down-up-only',
+    name: 'Offline switch',
+    ipAddress: '10.38.27.142',
+    status: 'DOWN',
+    monitoringMethod: 'snmp',
+    snmpVersion: '2c',
+    snmpCommunity: 'public',
+    snmpInterfaceIndex: 1,
+    configuredTcpPorts: [{ port: 80 }],
+    configuredDnsChecks: [{ server: '10.38.27.1', domain: 'example.test' }],
+    configuredHttpChecks: [{ url: 'http://10.38.27.142/health' }],
+    tracerouteEnabled: true,
+    save: async () => {},
+    toJSON() {
+      return { _id: this._id, ipAddress: this.ipAddress, status: this.status };
+    },
+  };
+
+  await processDevice(device, { acquire: async () => {} });
+
+  const saved = persistedMetrics.at(-1);
+  assert.equal(probeCount, previousProbeCount + 1);
+  assert.equal(snmpSessionCount, 0);
+  assert.equal(saved.device, device._id);
+  assert.equal(saved.status, 'DOWN');
+  assert.equal(saved.tcp, null);
+  assert.equal(saved.dns, null);
+  assert.deepEqual(saved.http, []);
+  assert.equal(saved.traceroute, null);
+  assert.match(saved.reasonUnavailable, /non-ICMP telemetry is skipped/i);
+  assert.match(saved.derived.unavailableMetrics.cpuUtilization, /non-ICMP telemetry is skipped/i);
 });
 
 test('local Windows interface byte deltas are persisted as real interface throughput', async () => {

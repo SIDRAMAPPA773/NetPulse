@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useContext } from 'react';
 import api from '../services/api';
-import { Save, ShieldAlert, Zap, RotateCcw, Check } from 'lucide-react';
+import { Save, ShieldAlert, Zap, RotateCcw, Check, ShieldCheck, UserCheck, UserX } from 'lucide-react';
 import clsx from 'clsx';
 import { AuthContext } from '../context/AuthContext';
 
@@ -23,7 +23,8 @@ const Settings = () => {
     PACKET_LOSS_CRITICAL: 15,
     TLS_CERTIFICATE_WARNING_DAYS: 30,
     DEVICE_DOWN_FAILURE_THRESHOLD: 3,
-    DEVICE_UP_RECOVERY_THRESHOLD: 2
+    DEVICE_UP_RECOVERY_THRESHOLD: 2,
+    DOWN_DEVICE_MONITORING_MODE: 'all_devices'
   });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -31,40 +32,105 @@ const Settings = () => {
   const [networkPolicyConfigured, setNetworkPolicyConfigured] = useState(false);
   const [syncingNetworks, setSyncingNetworks] = useState(false);
   const [networkSyncResult, setNetworkSyncResult] = useState(null);
+  const [accessRequestStatus, setAccessRequestStatus] = useState(user?.accessRequestStatus || 'none');
+  const [accessRequestBusy, setAccessRequestBusy] = useState(false);
+  const [accessRequestMessage, setAccessRequestMessage] = useState('');
+  const [accessRequestError, setAccessRequestError] = useState('');
+  const [pendingAccessRequests, setPendingAccessRequests] = useState([]);
+  const [accessRequestsLoading, setAccessRequestsLoading] = useState(isAdmin);
+  const [reviewingAccessRequestId, setReviewingAccessRequestId] = useState('');
+  const [adminAccessRequestError, setAdminAccessRequestError] = useState('');
 
   useEffect(() => {
-    fetchSettings();
-  }, []);
+    if (!isAdmin) return undefined;
+    let active = true;
+    api.get('/users/access-requests')
+      .then(({ data }) => {
+        if (active) setPendingAccessRequests(data);
+      })
+      .catch((error) => {
+        if (active) {
+          setAdminAccessRequestError(
+            error.response?.data?.message || 'Unable to load access requests',
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setAccessRequestsLoading(false);
+      });
 
-  const fetchSettings = async () => {
+    return () => {
+      active = false;
+    };
+  }, [isAdmin]);
+
+  const handleRequestAdminAccess = async () => {
+    setAccessRequestBusy(true);
+    setAccessRequestError('');
+    setAccessRequestMessage('');
     try {
-      const res = await api.get('/settings');
-      setNetworkPolicyConfigured(Object.prototype.hasOwnProperty.call(res.data, 'NETWORK_AUTHORIZATION_POLICY'));
-      setSettings(prev => ({
-        ...prev,
-        ...res.data,
-        SIMULATION_MODE: Boolean(res.data.SIMULATION_MODE === true || res.data.SIMULATION_MODE === 'true'),
-        EMERGENCY_STOP: Boolean(res.data.EMERGENCY_STOP === true || res.data.EMERGENCY_STOP === 'true'),
-        DISCOVERY_AUTHORIZATION_MODE: res.data.DISCOVERY_AUTHORIZATION_MODE === 'dual'
-          ? 'dual'
-          : 'subnet_registry',
-        NETWORK_AUTHORIZATION_POLICY: {
-          mode: res.data.NETWORK_AUTHORIZATION_POLICY?.mode === 'legacy_allowlists'
-            ? 'legacy_allowlists'
-            : 'application_managed',
-          autoAuthorizeInterfaces: res.data.NETWORK_AUTHORIZATION_POLICY?.autoAuthorizeInterfaces === true,
-          interfaceTypes: Array.isArray(res.data.NETWORK_AUTHORIZATION_POLICY?.interfaceTypes)
-            ? res.data.NETWORK_AUTHORIZATION_POLICY.interfaceTypes
-            : [],
-          maxHosts: Number(res.data.NETWORK_AUTHORIZATION_POLICY?.maxHosts) || 256,
-        },
-      }));
+      const { data } = await api.post('/users/access-request');
+      setAccessRequestStatus(data.accessRequestStatus);
+      setAccessRequestMessage(data.message);
     } catch (error) {
-      console.error(error);
+      setAccessRequestError(
+        error.response?.data?.message || 'Unable to submit administrator access request',
+      );
     } finally {
-      setLoading(false);
+      setAccessRequestBusy(false);
     }
   };
+
+  const handleReviewAccessRequest = async (userId, decision) => {
+    setReviewingAccessRequestId(userId);
+    setAdminAccessRequestError('');
+    try {
+      await api.post(`/users/access-requests/${userId}/review`, { decision });
+      setPendingAccessRequests((current) => current.filter((request) => request._id !== userId));
+    } catch (error) {
+      setAdminAccessRequestError(
+        error.response?.data?.message || 'Unable to review administrator access request',
+      );
+    } finally {
+      setReviewingAccessRequestId('');
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    api.get('/settings')
+      .then(({ data }) => {
+        if (!active) return;
+        setNetworkPolicyConfigured(Object.prototype.hasOwnProperty.call(data, 'NETWORK_AUTHORIZATION_POLICY'));
+        setSettings((current) => ({
+          ...current,
+          ...data,
+          SIMULATION_MODE: Boolean(data.SIMULATION_MODE === true || data.SIMULATION_MODE === 'true'),
+          EMERGENCY_STOP: Boolean(data.EMERGENCY_STOP === true || data.EMERGENCY_STOP === 'true'),
+          DISCOVERY_AUTHORIZATION_MODE: data.DISCOVERY_AUTHORIZATION_MODE === 'dual'
+            ? 'dual'
+            : 'subnet_registry',
+          NETWORK_AUTHORIZATION_POLICY: {
+            mode: data.NETWORK_AUTHORIZATION_POLICY?.mode === 'legacy_allowlists'
+              ? 'legacy_allowlists'
+              : 'application_managed',
+            autoAuthorizeInterfaces: data.NETWORK_AUTHORIZATION_POLICY?.autoAuthorizeInterfaces === true,
+            interfaceTypes: Array.isArray(data.NETWORK_AUTHORIZATION_POLICY?.interfaceTypes)
+              ? data.NETWORK_AUTHORIZATION_POLICY.interfaceTypes
+              : [],
+            maxHosts: Number(data.NETWORK_AUTHORIZATION_POLICY?.maxHosts) || 256,
+          },
+        }));
+      })
+      .catch((error) => console.error(error))
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const updateNetworkPolicy = (update) => {
     setNetworkPolicyConfigured(true);
@@ -135,7 +201,8 @@ const Settings = () => {
       PACKET_LOSS_CRITICAL: 15,
       TLS_CERTIFICATE_WARNING_DAYS: 30,
       DEVICE_DOWN_FAILURE_THRESHOLD: 3,
-      DEVICE_UP_RECOVERY_THRESHOLD: 2
+      DEVICE_UP_RECOVERY_THRESHOLD: 2,
+      DOWN_DEVICE_MONITORING_MODE: 'all_devices'
     });
   };
 
@@ -195,6 +262,116 @@ const Settings = () => {
           </button>
         </div>
       </div>
+
+      {isAdmin ? (
+        <section className="glass-card-static space-y-4 rounded-2xl border border-sky-200 bg-sky-50/50 p-5">
+          <div className="flex items-start gap-3">
+            <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-sky-700" />
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Administrator access requests</h2>
+              <p className="mt-1 text-xs text-slate-600">
+                Approving a request grants full administrator access, including discovery and system configuration.
+              </p>
+            </div>
+          </div>
+          {adminAccessRequestError && (
+            <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+              {adminAccessRequestError}
+            </p>
+          )}
+          {accessRequestsLoading ? (
+            <p role="status" className="text-xs text-slate-500">Loading requests…</p>
+          ) : pendingAccessRequests.length > 0 ? (
+            <div className="space-y-2">
+              {pendingAccessRequests.map((request) => (
+                <div
+                  key={request._id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold text-slate-900">{request.name}</p>
+                    <p className="truncate text-xs text-slate-600">{request.email}</p>
+                    <p className="mt-1 text-[11px] text-slate-400">
+                      Requested {request.accessRequestedAt
+                        ? new Date(request.accessRequestedAt).toLocaleString()
+                        : 'date unavailable'}
+                    </p>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleReviewAccessRequest(request._id, 'reject')}
+                      disabled={Boolean(reviewingAccessRequestId)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      <UserX className="h-3.5 w-3.5" />
+                      Reject
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleReviewAccessRequest(request._id, 'approve')}
+                      disabled={Boolean(reviewingAccessRequestId)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-sky-700 px-3 py-2 text-xs font-semibold text-white hover:bg-sky-800 disabled:opacity-50"
+                    >
+                      <UserCheck className="h-3.5 w-3.5" />
+                      Approve admin
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="rounded-lg bg-white px-3 py-2 text-xs text-slate-600">
+              No pending administrator access requests.
+            </p>
+          )}
+        </section>
+      ) : (
+        <section className="glass-card-static flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5">
+          <div className="flex items-start gap-3">
+            <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Administrator permissions</h2>
+              <p className="mt-1 max-w-2xl text-xs text-slate-600">
+                Your account has viewer access. Requesting access sends a request to an administrator;
+                approval grants full admin capabilities such as discovery and system configuration.
+              </p>
+              {accessRequestStatus === 'pending' && (
+                <p role="status" className="mt-2 text-xs font-semibold text-amber-700">
+                  Your request is waiting for admin review.
+                </p>
+              )}
+              {accessRequestStatus === 'rejected' && (
+                <p role="status" className="mt-2 text-xs font-semibold text-rose-700">
+                  Your previous request was rejected. You may submit another request.
+                </p>
+              )}
+              {accessRequestMessage && (
+                <p role="status" className="mt-2 text-xs font-semibold text-emerald-700">
+                  {accessRequestMessage}
+                </p>
+              )}
+              {accessRequestError && (
+                <p role="alert" className="mt-2 text-xs font-semibold text-rose-700">
+                  {accessRequestError}
+                </p>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleRequestAdminAccess}
+            disabled={accessRequestBusy || accessRequestStatus === 'pending'}
+            className="rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs font-bold text-sky-800 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {accessRequestBusy
+              ? 'Sending request…'
+              : accessRequestStatus === 'pending'
+                ? 'Request pending'
+                : 'Request admin access'}
+          </button>
+        </section>
+      )}
 
       <div className="glass-card-static rounded-2xl border border-rose-300 bg-rose-50 overflow-hidden shadow-xs">
         <label className="p-6 flex items-start gap-4 cursor-pointer">
@@ -368,6 +545,34 @@ const Settings = () => {
             </p>
           )}
           {!isAdmin && <p className="text-xs text-slate-500">Only administrators can change policy or synchronize interface authorization.</p>}
+        </div>
+      </div>
+
+      <div className="glass-card-static rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
+        <div className="p-6 space-y-3">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900">Device monitoring scope</h2>
+            <p className="mt-1 text-xs leading-relaxed text-slate-600">
+              Choose whether to collect full telemetry from every approved, monitoring-enabled device or only devices currently marked UP.
+            </p>
+          </div>
+          <label className="block max-w-xl text-xs font-semibold text-slate-700">
+            Polling policy
+            <select
+              name="DOWN_DEVICE_MONITORING_MODE"
+              value={settings.DOWN_DEVICE_MONITORING_MODE}
+              onChange={handleChange}
+              disabled={!isAdmin}
+              className="mt-2 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm disabled:bg-slate-100"
+            >
+              <option value="all_devices">All enrolled and monitoring-enabled devices</option>
+              <option value="up_devices_only">Full telemetry for UP devices only</option>
+            </select>
+          </label>
+          <p className="max-w-2xl text-[11px] leading-relaxed text-slate-500">
+            In UP-only mode, DOWN devices still receive the configured ICMP reachability check so NetPulse can detect recovery. SNMP, TCP, DNS, HTTP, and traceroute collection is skipped while a device remains DOWN, and resumes when it responds to ICMP. Unknown devices are monitored normally until their state is determined.
+          </p>
+          {!isAdmin && <p className="text-xs text-slate-500">Only administrators can change monitoring policy.</p>}
         </div>
       </div>
 

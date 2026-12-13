@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import api from '../services/api';
 import { getSocket } from '../services/socket';
 import {
+  excludeDownDeviceSamples,
   getDeviceId,
   mapPerformanceSamples,
   summarizePerformanceSamples,
@@ -27,8 +28,30 @@ const Performance = () => {
   const [devices, setDevices] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
+  const [monitoringPolicyError, setMonitoringPolicyError] = useState('');
   const [range, setRange] = useState('1h');
   const [selectedDeviceId, setSelectedDeviceId] = useState('');
+  const [downDeviceMonitoringMode, setDownDeviceMonitoringMode] = useState('all_devices');
+
+  useEffect(() => {
+    let active = true;
+    api.get('/settings')
+      .then(({ data }) => {
+        if (active) {
+          setDownDeviceMonitoringMode(data.DOWN_DEVICE_MONITORING_MODE === 'up_devices_only'
+            ? 'up_devices_only'
+            : 'all_devices');
+        }
+      })
+      .catch(error => {
+        console.error('Failed to load device monitoring policy', error);
+        if (active) setMonitoringPolicyError('Unable to load the device monitoring policy; down-device samples may be included.');
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -108,12 +131,17 @@ const Performance = () => {
     };
   }, [range, selectedDeviceId]);
 
-  const metrics = mapPerformanceSamples(samples, devices).map(sample => ({
+  const mappedMetrics = mapPerformanceSamples(samples, devices).map(sample => ({
     ...sample,
     time: format(new Date(sample.createdAt), range === '1h' ? 'HH:mm:ss' : 'MMM d HH:mm'),
   }));
+  const metrics = downDeviceMonitoringMode === 'up_devices_only'
+    ? excludeDownDeviceSamples(mappedMetrics)
+    : mappedMetrics;
   const summary = summarizePerformanceSamples(metrics);
   const chartMetrics = metrics.slice(-100);
+  const latencyChartMetrics = chartMetrics.filter(metric => metric.latency !== null);
+  const showLatencyPoints = latencyChartMetrics.length <= 20;
 
   return (
     <div className="space-y-6 pb-12">
@@ -127,6 +155,14 @@ const Performance = () => {
           <p className="text-xs text-slate-500 mt-1">
             Saved RTT and packet-loss samples with device identity and measurement source
           </p>
+          {downDeviceMonitoringMode === 'up_devices_only' && (
+            <p className="mt-1 text-xs text-sky-700">
+              DOWN devices are excluded from performance summaries and charts; offline devices remain visible in inventory and alerts.
+            </p>
+          )}
+          {monitoringPolicyError && (
+            <p role="alert" className="mt-1 text-xs text-amber-700">{monitoringPolicyError}</p>
+          )}
         </div>
 
         <div className="flex flex-col gap-2 sm:flex-row">
@@ -234,8 +270,8 @@ const Performance = () => {
             </div>
 
             <div className="h-72 w-full">
-              {chartMetrics.some(metric => metric.latency !== null) ? <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={chartMetrics} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
+              {latencyChartMetrics.length > 0 ? <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={latencyChartMetrics} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
                   <defs>
                     <linearGradient id="perfLatGlow" x1="0" y1="0" x2="0" y2="1">
                       <stop offset="0%" stopColor="#0284c7" stopOpacity={0.25} />
@@ -244,7 +280,7 @@ const Performance = () => {
                   </defs>
                   <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false} />
                   <XAxis dataKey="time" stroke="#94a3b8" fontSize={10} tickLine={false} axisLine={false} minTickGap={32} interval="preserveStartEnd" />
-                  <YAxis width={55} stroke="#94a3b8" fontSize={10} tickLine={false} axisLine={false} tickFormatter={v => `${v}ms`} />
+                  <YAxis width={55} stroke="#94a3b8" fontSize={10} tickLine={false} axisLine={false} padding={{ top: 10 }} tickFormatter={v => `${v}ms`} />
                   <Tooltip 
                     contentStyle={{ backgroundColor: '#ffffff', borderColor: '#e2e8f0', borderRadius: '0.75rem', fontSize: '12px', color: '#0f172a' }}
                     formatter={(value, name, item) => [
@@ -252,7 +288,16 @@ const Performance = () => {
                       `${item.payload.ipAddress} · ${item.payload.measurementSource || 'unknown source'} · ${name}`,
                     ]}
                   />
-                  <Area type="monotone" dataKey="latency" stroke="#0284c7" strokeWidth={2.5} fillOpacity={1} fill="url(#perfLatGlow)" />
+                  <Area
+                    type="monotone"
+                    dataKey="latency"
+                    stroke="#0284c7"
+                    strokeWidth={2.5}
+                    fillOpacity={1}
+                    fill="url(#perfLatGlow)"
+                    dot={showLatencyPoints ? { r: 3, fill: '#0284c7', stroke: '#ffffff', strokeWidth: 1 } : false}
+                    activeDot={{ r: 5 }}
+                  />
                 </AreaChart>
               </ResponsiveContainer> : (
                 <div className="flex h-full items-center justify-center text-sm text-slate-500">
@@ -305,6 +350,7 @@ const Performance = () => {
           <h2 className="text-base font-bold text-slate-900">Enrolled device collection status</h2>
           <p className="mt-1 text-xs text-slate-500">
             Devices remain listed even when monitoring is paused, authorization is missing, or no measurement has been recorded.
+            {downDeviceMonitoringMode === 'up_devices_only' && ' DOWN-device measurements are excluded from the charts and summary above.'}
           </p>
         </div>
         {devices.length === 0 ? (
@@ -326,6 +372,8 @@ const Performance = () => {
               <tbody className="divide-y divide-slate-100">
                 {devices.map(device => {
                   const metric = device.latestMetric || {};
+                  const excludeDeviceMeasurement = downDeviceMonitoringMode === 'up_devices_only'
+                    && device.status === 'DOWN';
                   return (
                     <tr key={device._id} className={selectedDeviceId === device._id ? 'bg-sky-50/60' : 'bg-white'}>
                       <td className="px-4 py-3">
@@ -351,8 +399,12 @@ const Performance = () => {
                           </div>
                         )}
                       </td>
-                      <td className="px-4 py-3 font-mono">{metric.latency == null ? 'Unavailable' : `${metric.latency} ms`}</td>
-                      <td className="px-4 py-3 font-mono">{metric.packetLoss == null ? 'Unavailable' : `${metric.packetLoss}%`}</td>
+                      <td className="px-4 py-3 font-mono">
+                        {excludeDeviceMeasurement ? 'Excluded (DOWN)' : metric.latency == null ? 'Unavailable' : `${metric.latency} ms`}
+                      </td>
+                      <td className="px-4 py-3 font-mono">
+                        {excludeDeviceMeasurement ? 'Excluded (DOWN)' : metric.packetLoss == null ? 'Unavailable' : `${metric.packetLoss}%`}
+                      </td>
                       <td className="px-4 py-3 text-slate-600">
                         {device.latestSuccessfulMeasurement
                           ? format(new Date(device.latestSuccessfulMeasurement.createdAt), 'MMM d, yyyy HH:mm:ss')

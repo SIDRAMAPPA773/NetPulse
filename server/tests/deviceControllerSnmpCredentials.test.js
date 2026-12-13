@@ -1,11 +1,14 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const Device = require('../models/Device');
+const AuditLog = require('../models/AuditLog');
 const { createDevice } = require('../controllers/deviceController');
 
 const originalKey = process.env.SNMP_CREDENTIAL_ENCRYPTION_KEY;
+const originalAuditCreate = AuditLog.create;
 
 test.after(() => {
+  AuditLog.create = originalAuditCreate;
   if (originalKey === undefined) delete process.env.SNMP_CREDENTIAL_ENCRYPTION_KEY;
   else process.env.SNMP_CREDENTIAL_ENCRYPTION_KEY = originalKey;
 });
@@ -13,13 +16,19 @@ test.after(() => {
 test('device creation encrypts SNMP secrets before persistence and omits them from the response', async (t) => {
   const originalFindOne = Device.findOne;
   const originalSave = Device.prototype.save;
+  const savedAuditRecords = [];
   const savedDevices = [];
   process.env.SNMP_CREDENTIAL_ENCRYPTION_KEY = Buffer.alloc(32, 3).toString('base64');
   t.after(() => {
     Device.findOne = originalFindOne;
     Device.prototype.save = originalSave;
+    AuditLog.create = originalAuditCreate;
   });
   Device.findOne = async () => null;
+  AuditLog.create = async (record) => {
+    savedAuditRecords.push(record);
+    return record;
+  };
   Device.prototype.save = async function save() {
     savedDevices.push(this);
     return this;
@@ -54,6 +63,8 @@ test('device creation encrypts SNMP secrets before persistence and omits them fr
   assert.equal(response.body.snmpCommunity, undefined);
   assert.equal(response.body.snmpAuthKey, undefined);
   assert.equal(response.body.snmpPrivKey, undefined);
+  assert.equal(savedAuditRecords[0].action, 'DEVICE_CREATED');
+  assert.equal(savedAuditRecords[0].targetName, 'SNMP device');
 });
 
 test('device creation refuses SNMP secrets when the encryption key is missing', async (t) => {

@@ -2,11 +2,13 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const Device = require('../models/Device');
 const Metric = require('../models/Metric');
+const Setting = require('../models/Setting');
 const { getPerformance, getTraffic } = require('../controllers/analyticsController');
 
 test('performance queries retain stable device identity and real measured values', async (t) => {
   const originalDeviceFind = Device.find;
   const originalMetricFind = Metric.find;
+  const originalSettingFindOne = Setting.findOne;
   const deviceId = '507f1f77bcf86cd799439011';
   const measurement = {
     _id: 'metric-id',
@@ -22,8 +24,10 @@ test('performance queries retain stable device identity and real measured values
   t.after(() => {
     Device.find = originalDeviceFind;
     Metric.find = originalMetricFind;
+    Setting.findOne = originalSettingFindOne;
   });
 
+  Setting.findOne = async () => null;
   Device.find = () => ({ select: async () => [{ _id: deviceId }] });
   Metric.find = (filter) => {
     metricFilter = filter;
@@ -50,12 +54,15 @@ test('performance queries retain stable device identity and real measured values
 test('performance returns an empty result for enrolled devices with no matching samples', async (t) => {
   const originalDeviceFind = Device.find;
   const originalMetricFind = Metric.find;
+  const originalSettingFindOne = Setting.findOne;
 
   t.after(() => {
     Device.find = originalDeviceFind;
     Metric.find = originalMetricFind;
+    Setting.findOne = originalSettingFindOne;
   });
 
+  Setting.findOne = async () => null;
   Device.find = () => ({ select: async () => [] });
   Metric.find = () => {
     throw new Error('No metrics should be queried for a missing device filter match');
@@ -65,6 +72,44 @@ test('performance returns an empty result for enrolled devices with no matching 
 
   await getPerformance({ query: { device: '507f1f77bcf86cd799439011' } }, response);
 
+  assert.deepEqual(responseBody, []);
+});
+
+test('UP-only performance analytics exclude down devices and their down samples', async (t) => {
+  const originalDeviceFind = Device.find;
+  const originalMetricFind = Metric.find;
+  const originalSettingFindOne = Setting.findOne;
+  const upDeviceId = '507f1f77bcf86cd799439011';
+  let deviceFilter;
+  let metricFilter;
+
+  t.after(() => {
+    Device.find = originalDeviceFind;
+    Metric.find = originalMetricFind;
+    Setting.findOne = originalSettingFindOne;
+  });
+
+  Setting.findOne = async () => ({ value: 'up_devices_only' });
+  Device.find = (filter) => {
+    deviceFilter = filter;
+    return { select: async () => [{ _id: upDeviceId }] };
+  };
+  Metric.find = (filter) => {
+    metricFilter = filter;
+    const query = {
+      sort: () => query,
+      limit: async () => [],
+    };
+    return query;
+  };
+
+  let responseBody;
+  const response = { json(value) { responseBody = value; return this; } };
+  await getPerformance({ query: { range: '1h' } }, response);
+
+  assert.deepEqual(deviceFilter.status, { $ne: 'DOWN' });
+  assert.deepEqual(metricFilter.device.$in, [upDeviceId]);
+  assert.deepEqual(metricFilter.status, { $ne: 'DOWN' });
   assert.deepEqual(responseBody, []);
 });
 

@@ -27,6 +27,7 @@ app.use(morgan('dev'));
 
 // Routes
 app.use('/api/auth', require('./routes/authRoutes'));
+app.use('/api/users', require('./routes/userRoutes'));
 app.use('/api/subnets', require('./routes/subnetRoutes'));
 app.use('/api/collectors', require('./routes/collectorRoutes'));
 app.use('/api/devices', require('./routes/deviceRoutes'));
@@ -35,6 +36,7 @@ app.use('/api/alerts', require('./routes/alertRoutes'));
 app.use('/api/settings', require('./routes/settingRoutes'));
 app.use('/api/analytics', require('./routes/analyticsRoutes'));
 app.use('/api/metrics', require('./routes/metricRoutes'));
+app.use('/api/audit-logs', require('./routes/auditLogRoutes'));
 
 // Global error handler
 app.use((err, req, res, next) => {

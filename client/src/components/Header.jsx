@@ -23,6 +23,7 @@ const pageMeta = {
   '/alerts': { title: 'Alerts', desc: 'Review active incidents' },
   '/reports': { title: 'Reports', desc: 'Export monitoring data' },
   '/settings': { title: 'Settings', desc: 'Configure monitoring and access' },
+  '/audit-logs': { title: 'Audit logs', desc: 'Review administrator actions' },
 };
 
 const Header = ({ onToggleMobileMenu }) => {

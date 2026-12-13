@@ -7,6 +7,7 @@ const {
   inferInterfaceType,
   ipv4Cidr,
   parseLinuxInterfaceData,
+  parseWindowsCimInterfaceData,
   parseWindowsInterfaceData,
 } = require('../utils/networkInterfaceService');
 
@@ -89,6 +90,36 @@ test('Windows interface information parses link state and default route', () => 
     description: 'Intel Ethernet Adapter',
   });
   assert.equal(parsed.gateways.get('Ethernet'), '192.168.10.1');
+});
+
+test('Windows adapter parsing preserves unknown state and supports CIM connection status fallback', () => {
+  const parsed = parseWindowsInterfaceData(
+    JSON.stringify([
+      { Name: 'Wi-Fi', Status: 'Up', InterfaceDescription: 'Wireless adapter' },
+      { Name: 'Ethernet', Status: 'Disconnected', InterfaceDescription: 'Wired adapter' },
+      { Name: 'Unknown', Status: 'Paused', InterfaceDescription: 'Unconfirmed adapter' },
+    ]),
+    '',
+  );
+  assert.equal(parsed.states.get('Wi-Fi').status, 'up');
+  assert.equal(parsed.states.get('Ethernet').status, 'down');
+  assert.equal(parsed.states.get('Unknown').status, 'unknown');
+
+  const cimStates = parseWindowsCimInterfaceData(JSON.stringify([
+    { Name: 'Wi-Fi', NetEnabled: true, NetConnectionStatus: 2, InterfaceDescription: 'Wireless adapter' },
+    { Name: 'Ethernet', NetEnabled: false, NetConnectionStatus: 7, InterfaceDescription: 'Wired adapter' },
+    { Name: 'Unknown', NetEnabled: null, NetConnectionStatus: null, InterfaceDescription: 'Unconfirmed adapter' },
+  ]));
+  assert.equal(cimStates.get('Wi-Fi').status, 'up');
+  assert.equal(cimStates.get('Ethernet').status, 'down');
+  assert.equal(cimStates.get('Unknown').status, 'unknown');
+
+  const cimFallbackOutput = parseWindowsCimInterfaceData(JSON.stringify([
+    { Name: 'Wi-Fi', Status: 'Up', InterfaceDescription: 'Wireless adapter' },
+    { Name: 'Ethernet', Status: 'Disconnected', InterfaceDescription: 'Wired adapter' },
+  ]));
+  assert.equal(cimFallbackOutput.get('Wi-Fi').status, 'up');
+  assert.equal(cimFallbackOutput.get('Ethernet').status, 'down');
 });
 
 test('Linux interface information parses operational state and route gateway', () => {

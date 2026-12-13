@@ -1,5 +1,10 @@
 const AuditLog = require('../models/AuditLog');
 
+function getRequestIpAddress(req) {
+  if (req?.socket?.remoteAddress) return req.socket.remoteAddress;
+  return req && Object.prototype.hasOwnProperty.call(req, 'ip') ? req.ip : null;
+}
+
 function redactSensitiveData(data) {
   if (!data || typeof data !== 'object') return data;
   const redacted = Array.isArray(data) ? [...data] : { ...data };
@@ -24,6 +29,8 @@ async function recordAuditEvent({
   action,
   category = 'SETTING',
   userId = null,
+  userName = 'Unknown admin',
+  userEmail = '',
   targetId = null,
   targetName = null,
   details = {},
@@ -35,6 +42,8 @@ async function recordAuditEvent({
       action,
       category,
       performedBy: userId,
+      performedByName: userName,
+      performedByEmail: userEmail,
       targetId: targetId ? String(targetId) : null,
       targetName,
       details: sanitizedDetails,
@@ -50,4 +59,5 @@ async function recordAuditEvent({
 module.exports = {
   redactSensitiveData,
   recordAuditEvent,
+  getRequestIpAddress,
 };

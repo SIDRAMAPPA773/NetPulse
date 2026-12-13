@@ -1,7 +1,14 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const Setting = require('../models/Setting');
+const AuditLog = require('../models/AuditLog');
 const { updateSettings } = require('../controllers/settingController');
+
+const originalAuditCreate = AuditLog.create;
+AuditLog.create = async (entry) => entry;
+test.after(() => {
+  AuditLog.create = originalAuditCreate;
+});
 
 test('administrator can explicitly change discovery authorization mode and change is audited', async (t) => {
   const originalFind = Setting.find;
@@ -221,4 +228,87 @@ test('health transition settings accept bounded integer poll thresholds only', a
   }, rejectedResponse);
   assert.equal(rejectedResponse.statusCode, 400);
   assert.equal(saved, false);
+});
+
+test('down-device monitoring policy accepts supported modes and rejects unknown modes', async (t) => {
+  const originalFind = Setting.find;
+  const originalFindOneAndUpdate = Setting.findOneAndUpdate;
+  const persisted = [];
+  t.after(() => {
+    Setting.find = originalFind;
+    Setting.findOneAndUpdate = originalFindOneAndUpdate;
+  });
+  Setting.find = async () => [];
+  Setting.findOneAndUpdate = async (filter, update) => persisted.push({ filter, update });
+
+  const makeResponse = () => ({
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(body) {
+      this.body = body;
+      return this;
+    },
+  });
+
+  const acceptedResponse = makeResponse();
+  await updateSettings({
+    user: { _id: 'admin-id' },
+    body: { DOWN_DEVICE_MONITORING_MODE: 'up_devices_only' },
+  }, acceptedResponse);
+  assert.equal(acceptedResponse.statusCode, undefined);
+  assert.deepEqual(persisted, [{
+    filter: { key: 'DOWN_DEVICE_MONITORING_MODE' },
+    update: { value: 'up_devices_only' },
+  }]);
+
+  const rejectedResponse = makeResponse();
+  await updateSettings({
+    user: { _id: 'admin-id' },
+    body: { DOWN_DEVICE_MONITORING_MODE: 'stop_polling' },
+  }, rejectedResponse);
+  assert.equal(rejectedResponse.statusCode, 400);
+  assert.match(rejectedResponse.body.message, /must be all_devices or up_devices_only/);
+  assert.equal(persisted.length, 1);
+});
+
+test('setting updates persist the acting admin and previous/new threshold values in audit logs', async (t) => {
+  const originalFind = Setting.find;
+  const originalFindOneAndUpdate = Setting.findOneAndUpdate;
+  const originalAuditCreateLocal = AuditLog.create;
+  const auditRecords = [];
+  t.after(() => {
+    Setting.find = originalFind;
+    Setting.findOneAndUpdate = originalFindOneAndUpdate;
+    AuditLog.create = originalAuditCreateLocal;
+  });
+  Setting.find = async () => [{ key: 'LATENCY_WARNING', value: 100 }];
+  Setting.findOneAndUpdate = async () => {};
+  AuditLog.create = async (record) => {
+    auditRecords.push(record);
+    return record;
+  };
+
+  const response = {
+    json(value) { this.body = value; return this; },
+    status(code) { this.statusCode = code; return this; },
+  };
+  await updateSettings({
+    user: { _id: 'admin-id', name: 'Net Admin', email: 'admin@example.com' },
+    ip: '192.0.2.10',
+    body: { LATENCY_WARNING: 125 },
+  }, response);
+
+  assert.deepEqual(response.body, { message: 'Settings updated successfully' });
+  assert.equal(auditRecords.length, 1);
+  assert.equal(auditRecords[0].action, 'SETTING_UPDATED');
+  assert.equal(auditRecords[0].performedByName, 'Net Admin');
+  assert.equal(auditRecords[0].performedByEmail, 'admin@example.com');
+  assert.equal(auditRecords[0].targetName, 'LATENCY_WARNING');
+  assert.deepEqual(auditRecords[0].details, {
+    setting: 'LATENCY_WARNING',
+    previousValue: 100,
+    newValue: 125,
+  });
 });

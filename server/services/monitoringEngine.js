@@ -65,6 +65,7 @@ const lastPolledAt = new Map();
 const localInterfaceCounterBaselines = new Map();
 
 let simulationMode = false;
+let downDeviceMonitoringMode = 'all_devices';
 let monitoringStarted = false;
 let cycleRunning = false;
 let monitoringTask = null;
@@ -118,11 +119,14 @@ function boundedInteger(value, fallback, min, max) {
 
 async function updateSettingsCache() {
   const settings = await Setting.find({
-    key: { $in: ['SIMULATION_MODE', 'EMERGENCY_STOP', ...Object.keys(thresholds)] },
+    key: { $in: ['SIMULATION_MODE', 'EMERGENCY_STOP', 'DOWN_DEVICE_MONITORING_MODE', ...Object.keys(thresholds)] },
   });
   const values = new Map(settings.map((setting) => [setting.key, setting.value]));
   simulationMode = isEnabled(values.get('SIMULATION_MODE'), false);
   setEmergencyStop(isEnabled(values.get('EMERGENCY_STOP')));
+  downDeviceMonitoringMode = values.get('DOWN_DEVICE_MONITORING_MODE') === 'up_devices_only'
+    ? 'up_devices_only'
+    : 'all_devices';
   for (const key of Object.keys(thresholds)) {
     const value = Number(values.get(key));
     if (Number.isFinite(value)) thresholds[key] = value;
@@ -892,6 +896,7 @@ async function processDevice(
   let collectionStatus = 'success';
   let reasonUnavailable = null;
   let availability = null;
+  let downDeviceReachabilityOnly = false;
 
   if (simulationMode) {
     reachable = Math.random() > 0.05;
@@ -947,7 +952,14 @@ async function processDevice(
       jitter = computeJitter(rawProbes).jitterAvg;
     }
 
-    if (!isEmergencyStopActive()) {
+    downDeviceReachabilityOnly = downDeviceMonitoringMode === 'up_devices_only'
+      && device.status === 'DOWN'
+      && !probe.reachable;
+    if (downDeviceReachabilityOnly) {
+      reasonUnavailable = 'Device is DOWN; non-ICMP telemetry is skipped by the UP-only monitoring policy.';
+    }
+
+    if (!isEmergencyStopActive() && !downDeviceReachabilityOnly) {
       try {
         snmpData = await collectSnmp(device, { beforeRequest: () => rateLimiter.acquire() });
       } catch (error) {
@@ -976,7 +988,7 @@ async function processDevice(
       }
     }
 
-    if (device.configuredTcpPorts && device.configuredTcpPorts.length > 0) {
+    if (!downDeviceReachabilityOnly && device.configuredTcpPorts && device.configuredTcpPorts.length > 0) {
       const activePorts = device.configuredTcpPorts
         .filter((p) => p.enabled !== false)
         .map((p) => p.port)
@@ -986,10 +998,12 @@ async function processDevice(
       }
     }
 
-    try {
-      dnsData = await probeDnsIntelligence(device.ipAddress, { timeoutMs: 1500, checkForward: false });
-    } catch {}
-    if (Array.isArray(device.configuredDnsChecks)) {
+    if (!downDeviceReachabilityOnly) {
+      try {
+        dnsData = await probeDnsIntelligence(device.ipAddress, { timeoutMs: 1500, checkForward: false });
+      } catch {}
+    }
+    if (!downDeviceReachabilityOnly && Array.isArray(device.configuredDnsChecks)) {
       const checks = device.configuredDnsChecks
         .filter((check) => check.enabled !== false && check.server && check.domain)
         .slice(0, 5);
@@ -1003,7 +1017,7 @@ async function processDevice(
       }
     }
 
-    if (Array.isArray(device.configuredHttpChecks)) {
+    if (!downDeviceReachabilityOnly && Array.isArray(device.configuredHttpChecks)) {
       const checks = device.configuredHttpChecks
         .filter((check) => check.enabled !== false && typeof check.url === 'string')
         .slice(0, 5);
@@ -1016,7 +1030,7 @@ async function processDevice(
         await processHttpAlerts(device, httpData);
       }
     }
-    if (device.tracerouteEnabled && !isEmergencyStopActive()) {
+    if (!downDeviceReachabilityOnly && device.tracerouteEnabled && !isEmergencyStopActive()) {
       await rateLimiter.acquire();
       tracerouteData = await runTraceroute(device.ipAddress, {
         maxHops: device.tracerouteMaxHops,
@@ -1034,9 +1048,11 @@ async function processDevice(
       latency = tcpData.responseTimeMs;
     }
 
-    localInterface = localCounterSnapshot?.interfaces.find(
-      (entry) => entry.ipAddresses.includes(device.ipAddress),
-    ) || null;
+    localInterface = downDeviceReachabilityOnly
+      ? null
+      : localCounterSnapshot?.interfaces.find(
+        (entry) => entry.ipAddresses.includes(device.ipAddress),
+      ) || null;
     if (localInterface) {
       const currentCounter = {
         ...localInterface,
@@ -1172,32 +1188,42 @@ async function processDevice(
   };
   if (!simulationMode) {
     if (cpuUtilization === null) {
-      unavailableMetrics.cpuUtilization = snmpData?.hardware?.cpu?.reason
+      unavailableMetrics.cpuUtilization = (downDeviceReachabilityOnly && reasonUnavailable)
+        || snmpData?.hardware?.cpu?.reason
         || snmpData?.reason
         || 'No supported CPU OID or authorized host agent is available';
     }
     if (memoryUtilization === null) {
-      unavailableMetrics.memoryUtilization = snmpData?.hardware?.memory?.reason
+      unavailableMetrics.memoryUtilization = (downDeviceReachabilityOnly && reasonUnavailable)
+        || snmpData?.hardware?.memory?.reason
         || snmpData?.reason
         || 'No supported physical-memory OID or authorized host agent is available';
     }
     if (snmpData?.hardware?.temperature?.celsius == null) {
-      unavailableMetrics.temperature = snmpData?.hardware?.temperature?.reason
+      unavailableMetrics.temperature = (downDeviceReachabilityOnly && reasonUnavailable)
+        || snmpData?.hardware?.temperature?.reason
         || (!snmpData ? 'SNMP is not configured for this device' : null)
         || 'No supported environmental sensor OID responded';
     }
     if (latency === null) unavailableMetrics.rtt = 'No successful ICMP round-trip sample was collected';
     if (packetLoss === null) unavailableMetrics.packetLoss = reasonUnavailable || 'No valid packet-loss measurement was collected';
     if (!snmpData) {
-      unavailableMetrics.deviceUptime = 'SNMP is not configured for this device';
-      unavailableMetrics.interfaceErrors = 'SNMP interface telemetry is not configured';
-      unavailableMetrics.interfaceDrops = 'SNMP interface telemetry is not configured';
+      unavailableMetrics.deviceUptime = downDeviceReachabilityOnly
+        ? reasonUnavailable
+        : 'SNMP is not configured for this device';
+      unavailableMetrics.interfaceErrors = downDeviceReachabilityOnly
+        ? reasonUnavailable
+        : 'SNMP interface telemetry is not configured';
+      unavailableMetrics.interfaceDrops = downDeviceReachabilityOnly
+        ? reasonUnavailable
+        : 'SNMP interface telemetry is not configured';
     } else {
       if (snmpData.sysUpTime == null) unavailableMetrics.deviceUptime = snmpData.reason || 'Device did not provide sysUpTime';
       if (snmpData.inErrors === null || snmpData.outErrors === null) unavailableMetrics.interfaceErrors = snmpData.reason || 'Interface error counters are unsupported';
       if (snmpData.inDiscards === null || snmpData.outDiscards === null) unavailableMetrics.interfaceDrops = snmpData.reason || 'Interface discard counters are unsupported';
     }
-    const remoteInterfaceReason = snmpData?.reason
+    const remoteInterfaceReason = (downDeviceReachabilityOnly && reasonUnavailable)
+      || snmpData?.reason
       || (device.monitoringMethod === 'snmp'
         ? 'Configure a supported SNMP community and interface index for this device'
         : 'No local interface has this device IP; configure SNMP interface counters for remote throughput');

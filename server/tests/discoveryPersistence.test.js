@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const Device = require('../models/Device');
 const DiscoveryJob = require('../models/DiscoveryJob');
+const AuditLog = require('../models/AuditLog');
 const Setting = require('../models/Setting');
 const Subnet = require('../models/Subnet');
 const icmpProbe = require('../utils/icmpProbe');
@@ -18,6 +19,7 @@ test('approved discovery persists bounded results and emits progress without dup
     jobExists: DiscoveryJob.exists,
     jobFind: DiscoveryJob.find,
     jobUpdateOne: DiscoveryJob.updateOne,
+    auditCreate: AuditLog.create,
     settingFindOne: Setting.findOne,
     probeIcmp: icmpProbe.probeIcmp,
     getNeighbourTable: neighbourService.getNeighbourTable,
@@ -26,6 +28,7 @@ test('approved discovery persists bounded results and emits progress without dup
     monitoringAllowlist: process.env.MONITORING_TARGET_ALLOWLIST,
   };
   const progressEvents = [];
+  const auditEntries = [];
   let savedJob;
   t.after(() => {
     Device.find = originals.deviceFind;
@@ -35,6 +38,7 @@ test('approved discovery persists bounded results and emits progress without dup
     DiscoveryJob.exists = originals.jobExists;
     DiscoveryJob.find = originals.jobFind;
     DiscoveryJob.updateOne = originals.jobUpdateOne;
+    AuditLog.create = originals.auditCreate;
     Setting.findOne = originals.settingFindOne;
     icmpProbe.probeIcmp = originals.probeIcmp;
     neighbourService.getNeighbourTable = originals.getNeighbourTable;
@@ -77,6 +81,10 @@ test('approved discovery persists bounded results and emits progress without dup
     return savedJob;
   };
   DiscoveryJob.updateOne = async () => ({ acknowledged: true });
+  AuditLog.create = async (entry) => {
+    auditEntries.push(entry);
+    return entry;
+  };
   DiscoveryJob.find = () => ({
     sort() { return this; },
     limit() { return this; },
@@ -110,7 +118,8 @@ test('approved discovery persists bounded results and emits progress without dup
 
   await discoverLocalDevices({
     body: { subnetId: '000000000000000000000001', cidr: '192.168.10.0/30' },
-    user: { _id: 'admin-id' },
+    ip: '192.0.2.15',
+    user: { _id: 'admin-id', name: 'Net Admin', email: 'admin@example.com' },
   }, response);
 
   assert.equal(savedJob.status, 'completed');
@@ -121,6 +130,12 @@ test('approved discovery persists bounded results and emits progress without dup
   assert.equal(savedJob.results[0].ipAddress, '192.168.10.1');
   assert.equal(responseBody.jobId, 'discovery-job-1');
   assert.equal(responseBody.count, 1);
+  assert.equal(auditEntries.length, 1);
+  assert.equal(auditEntries[0].action, 'SUBNET_DISCOVERY_REQUESTED');
+  assert.equal(auditEntries[0].performedByName, 'Net Admin');
+  assert.equal(auditEntries[0].targetName, 'Subnet (192.168.10.0/30)');
+  assert.equal(auditEntries[0].details.cidr, '192.168.10.0/30');
+  assert.equal(auditEntries[0].ipAddress, '192.0.2.15');
   assert.ok(progressEvents.some(([name]) => name === 'discoveryProgress'));
 });
 

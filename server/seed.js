@@ -13,6 +13,7 @@ const seedData = async () => {
     const defaults = [
       { key: 'SIMULATION_MODE', value: true },
       { key: 'EMERGENCY_STOP', value: false },
+      { key: 'DOWN_DEVICE_MONITORING_MODE', value: 'all_devices' },
       { key: 'LATENCY_WARNING', value: 100 },
       { key: 'LATENCY_CRITICAL', value: 250 },
       { key: 'PACKET_LOSS_WARNING', value: 5 },

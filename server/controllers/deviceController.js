@@ -31,7 +31,7 @@ const {
 const { encryptCredential } = require('../utils/snmpCredentialCrypto');
 const { testDeviceTelemetry } = require('../services/monitoringEngine');
 const { collectPassiveIntelligence, syncPassiveInventory, getLastPassiveSyncAt } = require('../services/passiveIntelligenceService');
-const { recordAuditEvent } = require('../utils/auditLogger');
+const { recordAuditEvent, getRequestIpAddress } = require('../utils/auditLogger');
 
 const publicDevice = (device) => {
   const result = device.toObject ? device.toObject() : { ...device };
@@ -262,6 +262,21 @@ const getNetworkInterfaces = async (req, res) => {
 const synchronizeNetworkInterfaces = async (req, res) => {
   try {
     const result = await synchronizeConnectedInterfaces({ trigger: 'admin-request' });
+    await recordAuditEvent({
+      action: 'NETWORK_INTERFACES_SYNCHRONIZED',
+      category: 'SECURITY',
+      userId: req.user?._id,
+      userName: req.user?.name,
+      userEmail: req.user?.email,
+      ipAddress: getRequestIpAddress(req),
+      details: {
+        authorized: result.authorized || 0,
+        refreshed: result.refreshed || 0,
+        disconnected: result.disconnected || 0,
+        skippedInterfaces: result.skippedInterfaces || 0,
+        reason: result.reason || null,
+      },
+    });
     res.json(result);
   } catch (error) {
     console.error('Connected interface authorization sync failed:', error.name || 'UnknownError');
@@ -476,6 +491,21 @@ const createDevice = async (req, res) => {
     });
 
     const createdDevice = await device.save();
+    await recordAuditEvent({
+      action: 'DEVICE_CREATED',
+      category: 'DEVICE',
+      userId: req.user?._id,
+      userName: req.user?.name,
+      userEmail: req.user?.email,
+      targetId: createdDevice._id,
+      targetName: createdDevice.name,
+      ipAddress: getRequestIpAddress(req),
+      details: {
+        ipAddress: createdDevice.ipAddress,
+        monitoringMethod: createdDevice.monitoringMethod,
+        monitoringStatus: createdDevice.monitoringStatus,
+      },
+    });
     res.status(201).json(publicDevice(createdDevice));
   } catch (error) {
     if (error.code === 'SNMP_CREDENTIAL_ENCRYPTION_KEY_MISSING'
@@ -724,6 +754,8 @@ const updateDevice = async (req, res) => {
       action: 'DEVICE_UPDATED',
       category: 'DEVICE',
       userId: req.user?._id,
+      userName: req.user?.name,
+      userEmail: req.user?.email,
       targetId: device._id,
       targetName: device.name,
       details: { ipAddress: device.ipAddress, monitoringStatus: device.monitoringStatus, monitoringTier: device.monitoringTier },
@@ -780,6 +812,17 @@ const deleteDevice = async (req, res) => {
     const device = await Device.findById(req.params.id);
     if (device) {
       await Device.deleteOne({ _id: req.params.id });
+      await recordAuditEvent({
+        action: 'DEVICE_DELETED',
+        category: 'DEVICE',
+        userId: req.user?._id,
+        userName: req.user?.name,
+        userEmail: req.user?.email,
+        targetId: device._id,
+        targetName: device.name,
+        ipAddress: getRequestIpAddress(req),
+        details: { ipAddress: device.ipAddress },
+      });
       res.json({ message: 'Device removed' });
     } else {
       res.status(404).json({ message: 'Device not found' });
@@ -832,6 +875,23 @@ const discoverLocalDevices = async (req, res) => {
       trigger: 'manual',
       at: new Date().toISOString(),
     }));
+    await recordAuditEvent({
+      action: 'SUBNET_DISCOVERY_REQUESTED',
+      category: 'SUBNET',
+      userId: req.user._id,
+      userName: req.user.name,
+      userEmail: req.user.email,
+      targetId: subnet._id,
+      targetName: `${subnet.name || 'Subnet'} (${subnet.cidr})`,
+      ipAddress: getRequestIpAddress(req),
+      details: {
+        cidr: subnet.cidr,
+        trigger: 'manual',
+        resolveDns: body.resolveDns === true,
+        checkServices: body.checkServices === true,
+        ports,
+      },
+    });
 
     const result = await runDiscoveryForSubnet({
       subnetId: subnet._id,
@@ -968,6 +1028,8 @@ const refreshPassiveInventory = async (req, res) => {
       action: 'PASSIVE_INVENTORY_REFRESHED',
       category: 'DEVICE',
       userId: req.user?._id,
+      userName: req.user?.name,
+      userEmail: req.user?.email,
       details: { syncedCount: result.synced, changesCount: result.changes.length },
     });
     res.json(result);

@@ -1,5 +1,6 @@
 const Metric = require('../models/Metric');
 const Device = require('../models/Device');
+const Setting = require('../models/Setting');
 const mongoose = require('mongoose');
 const { calculateReliability } = require('../services/reliabilityAnalyticsService');
 
@@ -34,18 +35,24 @@ const getPerformance = async (req, res) => {
     if (location) deviceFilter.location = location;
     if (type) deviceFilter.type = type;
 
+    const monitoringMode = await Setting.findOne({ key: 'DOWN_DEVICE_MONITORING_MODE' });
+    const excludeDownDevices = monitoringMode?.value === 'up_devices_only';
     let deviceIds = [];
     const hasDeviceFilter = Object.keys(deviceFilter).length > 0;
-    if (hasDeviceFilter) {
-      const devices = await Device.find(deviceFilter).select('_id');
+    if (hasDeviceFilter || excludeDownDevices) {
+      const performanceDeviceFilter = excludeDownDevices
+        ? { ...deviceFilter, status: { $ne: 'DOWN' } }
+        : deviceFilter;
+      const devices = await Device.find(performanceDeviceFilter).select('_id');
       deviceIds = devices.map(d => d._id);
       if (deviceIds.length === 0) return res.json([]);
     }
 
     const metricFilter = { createdAt: { $gte: timeFilter } };
-    if (hasDeviceFilter) {
+    if (hasDeviceFilter || excludeDownDevices) {
       metricFilter.device = { $in: deviceIds };
     }
+    if (excludeDownDevices) metricFilter.status = { $ne: 'DOWN' };
 
     const metrics = await Metric.find(metricFilter).sort({ createdAt: -1 }).limit(500);
     res.json(metrics.reverse());

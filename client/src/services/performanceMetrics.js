@@ -15,6 +15,7 @@ export const mapPerformanceSamples = (samples, devices) => {
       deviceId: getDeviceId(sample.device),
       deviceName: device?.name || 'Unknown device',
       ipAddress: device?.ipAddress || 'Unknown IP',
+      deviceStatus: device?.status || 'UNKNOWN',
       latency: Number.isFinite(sample.latency) ? sample.latency : null,
       packetLoss: Number.isFinite(sample.packetLoss) ? sample.packetLoss : null,
       p95Rtt: Number.isFinite(sample.p95Rtt) ? sample.p95Rtt : null,
@@ -24,6 +25,10 @@ export const mapPerformanceSamples = (samples, devices) => {
     };
   });
 };
+
+export const excludeDownDeviceSamples = (samples) => samples.filter(
+  sample => sample.deviceStatus !== 'DOWN' && sample.status !== 'DOWN',
+);
 
 export const summarizePerformanceSamples = (samples) => {
   const latencies = samples

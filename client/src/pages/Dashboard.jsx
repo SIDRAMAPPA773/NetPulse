@@ -124,6 +124,8 @@ const CustomTooltip = ({ active, payload, label }) => {
 const Dashboard = () => {
   const [summary, setSummary] = useState(null);
   const [metricCoverage, setMetricCoverage] = useState(null);
+  const [metricCoverageLoading, setMetricCoverageLoading] = useState(true);
+  const [metricCoverageError, setMetricCoverageError] = useState('');
   const [devices, setDevices] = useState([]);
   const [alerts, setAlerts] = useState([]);
   const [discoveryJobs, setDiscoveryJobs] = useState([]);
@@ -135,8 +137,12 @@ const Dashboard = () => {
     try {
       const { data } = await api.get('/metrics/coverage');
       setMetricCoverage(data);
+      setMetricCoverageError('');
     } catch (error) {
       console.error('Error fetching metric coverage:', error);
+      setMetricCoverageError(error.response?.data?.message || 'Unable to load monitoring coverage. Retry the request.');
+    } finally {
+      setMetricCoverageLoading(false);
     }
   }, []);
 
@@ -303,12 +309,16 @@ const Dashboard = () => {
 
   const isSimulated = summary.measurementSource?.toLowerCase().includes('simulat');
   const hasRecentRealTelemetry = !isSimulated && summary.hasRecentRealTelemetry === true;
-  const hasHealthInputs = summary.avgPacketLoss !== null && summary.avgLatency !== null;
-  const healthScore = hasHealthInputs ? Math.max(0, Math.min(100, Math.round(
-    100 - (summary.offlineDevices * 10) - (summary.avgPacketLoss * 2) - (summary.avgLatency > 80 ? 15 : 0)
-  ))) : null;
-  const healthGrade = healthScore === null ? 'NO DATA' : healthScore >= 90 ? 'OPTIMAL' : healthScore >= 75 ? 'DEGRADED' : 'CRITICAL';
-  const healthColor = healthScore === null ? '#94a3b8' : healthScore >= 90 ? '#059669' : healthScore >= 75 ? '#d97706' : '#e11d48';
+  const networkAvailability = Number.isFinite(summary.networkAvailabilityPercent)
+    ? summary.networkAvailabilityPercent
+    : null;
+  const eligibleAvailabilityDevices = Number(summary.eligibleAvailabilityDevices) || 0;
+  const availabilityObservedDevices = Number(summary.availabilityObservedDevices) || 0;
+  const availabilityCoverageIncomplete = eligibleAvailabilityDevices > availabilityObservedDevices;
+  const availabilityColor = networkAvailability === null ? '#94a3b8' : '#059669';
+  const availabilityScopeLabel = summary.availabilityScope === 'up_devices_only'
+    ? 'Scope: UP-only policy (DOWN devices excluded)'
+    : 'Scope: all approved, monitoring-enabled devices';
 
   return (
     <div className="space-y-8 pb-12">
@@ -422,27 +432,52 @@ const Dashboard = () => {
       </div>
 
       {/* Metric Coverage Summary */}
-      {metricCoverage && (
-        <section className="glass-card-static rounded-2xl border border-slate-200 p-5" aria-label="Metric coverage summary">
+      <section className="glass-card-static rounded-2xl border border-slate-200 p-5" aria-label="Metric coverage summary">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
               <Layers className="w-4 h-4 text-sky-600" />
               Monitoring Coverage & Freshness
             </h2>
-            <span className="font-mono text-lg font-bold text-sky-700">{metricCoverage.coveragePercent}%</span>
+            {metricCoverage && (
+              <span className="font-mono text-lg font-bold text-sky-700">{metricCoverage.coveragePercent}%</span>
+            )}
           </div>
           <p className="mt-1 text-[11px] text-slate-500">
             Based on collected values for metrics supported by each enrolled device. Unsupported metrics are excluded from coverage.
           </p>
-          <div className="mt-4 grid grid-cols-2 gap-3 text-xs sm:grid-cols-5">
-            <div><p className="text-slate-500">Supported</p><p className="font-mono font-bold text-slate-800">{metricCoverage.totalSupportedMetrics}</p></div>
-            <div><p className="text-slate-500">Collected</p><p className="font-mono font-bold text-emerald-700">{metricCoverage.successfullyCollectedMetrics}</p></div>
-            <div><p className="text-slate-500">Unavailable</p><p className="font-mono font-bold text-amber-700">{metricCoverage.unavailableMetrics}</p></div>
-            <div><p className="text-slate-500">Stale</p><p className="font-mono font-bold text-orange-700">{metricCoverage.staleMetrics}</p></div>
-            <div><p className="text-slate-500">Errors</p><p className="font-mono font-bold text-rose-700">{metricCoverage.errorMetrics}</p></div>
-          </div>
-        </section>
-      )}
+          {metricCoverage && (
+            <div className="mt-4 grid grid-cols-2 gap-3 text-xs sm:grid-cols-5">
+              <div><p className="text-slate-500">Supported</p><p className="font-mono font-bold text-slate-800">{metricCoverage.totalSupportedMetrics}</p></div>
+              <div><p className="text-slate-500">Collected</p><p className="font-mono font-bold text-emerald-700">{metricCoverage.successfullyCollectedMetrics}</p></div>
+              <div><p className="text-slate-500">Unavailable</p><p className="font-mono font-bold text-amber-700">{metricCoverage.unavailableMetrics}</p></div>
+              <div><p className="text-slate-500">Stale</p><p className="font-mono font-bold text-orange-700">{metricCoverage.staleMetrics}</p></div>
+              <div><p className="text-slate-500">Errors</p><p className="font-mono font-bold text-rose-700">{metricCoverage.errorMetrics}</p></div>
+            </div>
+          )}
+          {metricCoverageLoading && !metricCoverage && (
+            <p className="mt-4 text-xs text-slate-500" role="status">Loading monitoring coverage...</p>
+          )}
+          {metricCoverageError && (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-xs" role="alert">
+              <p className="text-rose-700">
+                {metricCoverage
+                  ? 'Could not refresh coverage. Showing the last successful results.'
+                  : metricCoverageError}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setMetricCoverageLoading(true);
+                  fetchMetricCoverage();
+                }}
+                disabled={metricCoverageLoading}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                {metricCoverageLoading ? 'Retrying...' : 'Retry'}
+              </button>
+            </div>
+          )}
+      </section>
 
       {/* Observability Hub: Health Gauge + Fleet Health Distribution + Reachability Breakdown */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -453,31 +488,37 @@ const Dashboard = () => {
             <div>
               <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
                 <ShieldCheck className="w-5 h-5 text-sky-600" />
-                Network Health Index
+                Network Availability (1h)
               </h2>
-              <p className="text-xs text-slate-500 mt-0.5">Campus aggregate health index</p>
+              <p className="text-xs text-slate-500 mt-0.5">ICMP probe success rate</p>
             </div>
             <span className={clsx(
               "px-2.5 py-1 text-[11px] font-bold tracking-wider uppercase rounded-full border",
-              healthScore === null ? "bg-slate-50 text-slate-600 border-slate-200" :
-              healthScore >= 90 ? "bg-emerald-50 text-emerald-700 border-emerald-200" :
-              healthScore >= 75 ? "bg-amber-50 text-amber-800 border-amber-200" :
-              "bg-rose-50 text-rose-700 border-rose-200"
+              networkAvailability === null
+                ? "bg-slate-50 text-slate-600 border-slate-200"
+                : "bg-sky-50 text-sky-700 border-sky-200"
             )}>
-              {healthGrade}
+              {availabilityCoverageIncomplete
+                ? 'INCOMPLETE'
+                : networkAvailability === null ? 'NO DATA' : 'LAST 1H'}
             </span>
           </div>
           <p className="mt-2 text-[10px] leading-relaxed text-slate-500">
-            Formula: 100 − 10 × offline devices − 2 × average packet loss − 15 when latency exceeds 80 ms, clamped to 0–100.
+            Availability = successful ICMP replies ÷ attempted probes × 100. Only valid observations from the last hour are included.
+          </p>
+          <p className="text-[10px] text-slate-500">{availabilityScopeLabel}.</p>
+          <p className="text-[10px] text-slate-500">
+            Coverage: {availabilityObservedDevices} of {eligibleAvailabilityDevices} eligible monitored devices observed.
+            {availabilityCoverageIncomplete && ' Score reflects observed devices only; full-fleet coverage is incomplete.'}
           </p>
 
           {/* Donut Gauge */}
           <div className="relative w-44 h-44 mx-auto my-3 flex items-center justify-center">
-            {healthScore !== null && (
+            {networkAvailability !== null && (
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
                   <Pie
-                    data={[{ value: healthScore }, { value: 100 - healthScore }]}
+                    data={[{ value: networkAvailability }, { value: 100 - networkAvailability }]}
                     cx="50%"
                     cy="50%"
                     innerRadius={62}
@@ -487,7 +528,7 @@ const Dashboard = () => {
                     dataKey="value"
                     stroke="none"
                   >
-                    <Cell fill={healthColor} />
+                    <Cell fill={availabilityColor} />
                     <Cell fill="#f1f5f9" />
                   </Pie>
                 </PieChart>
@@ -495,8 +536,10 @@ const Dashboard = () => {
             )}
             
             <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-              <span className="text-3xl font-black text-slate-900 font-mono tracking-tight">{healthScore ?? 'N/A'}</span>
-              <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400 mt-0.5">SCORE / 100</span>
+              <span className="text-3xl font-black text-slate-900 font-mono tracking-tight">
+                {networkAvailability === null ? 'N/A' : `${networkAvailability}%`}
+              </span>
+              <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400 mt-0.5">PROBE SUCCESS</span>
             </div>
           </div>
 
@@ -581,7 +624,7 @@ const Dashboard = () => {
           </div>
 
           <div className="pt-4 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-            <span>Overall Availability: <strong className="text-slate-800 font-mono">{summary.totalDevices > 0 ? Math.round((summary.reachableDevices / summary.totalDevices) * 100) : 0}%</strong></span>
+            <span>Currently Reachable: <strong className="text-slate-800 font-mono">{summary.totalDevices > 0 ? Math.round((summary.reachableDevices / summary.totalDevices) * 100) : 0}%</strong></span>
             <Link to="/devices" className="text-sky-600 hover:text-sky-700 font-bold flex items-center gap-1">
               Configure Polling Schedules <ChevronRight className="w-3.5 h-3.5" />
             </Link>

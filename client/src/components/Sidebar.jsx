@@ -4,6 +4,7 @@ import {
   Activity,
   AlertTriangle,
   ArrowLeftRight,
+  ClipboardList,
   FileText,
   LayoutDashboard,
   Map,
@@ -41,6 +42,7 @@ const Sidebar = ({ mobileOpen, setMobileOpen }) => {
       items: [
         { name: 'Reports', path: '/reports', icon: FileText },
         { name: 'Settings', path: '/settings', icon: Settings },
+        ...(user?.role === 'admin' ? [{ name: 'Audit logs', path: '/audit-logs', icon: ClipboardList }] : []),
       ]
     }
   ];

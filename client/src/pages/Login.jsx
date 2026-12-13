@@ -4,6 +4,7 @@ import { ArrowRight, Lock, Mail, Radio, ShieldCheck, UserRound } from 'lucide-re
 import { AuthContext } from '../context/AuthContext';
 
 let googleIdentityPromise;
+let googleIdentityInitialized = false;
 
 const loadGoogleIdentity = () => {
   if (window.google?.accounts?.id) return Promise.resolve();
@@ -63,11 +64,14 @@ const Login = () => {
     loadGoogleIdentity()
       .then(() => {
         if (!active) return;
-        window.google.accounts.id.initialize({
-          client_id: googleClientId,
-          callback: handleGoogleCredential,
-          auto_select: false,
-        });
+        if (!googleIdentityInitialized) {
+          window.google.accounts.id.initialize({
+            client_id: googleClientId,
+            callback: handleGoogleCredential,
+            auto_select: false,
+          });
+          googleIdentityInitialized = true;
+        }
         const width = Math.min(400, Math.max(220, Math.floor(button.clientWidth)));
         window.google.accounts.id.renderButton(button, {
           theme: 'outline',
@@ -241,8 +245,8 @@ const Login = () => {
             <p className="flex items-center justify-center gap-1.5 text-xs text-slate-500">
               <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
               {isSignup
-                ? 'New accounts have viewer access; administrators manage elevated permissions.'
-                : 'Sign in to manage approved networks and monitoring.'}
+                ? 'New accounts start with viewer access. Request admin permissions from Settings; an admin must approve.'
+                : 'Admin capabilities such as discovery require administrator approval.'}
             </p>
           </div>
         </div>

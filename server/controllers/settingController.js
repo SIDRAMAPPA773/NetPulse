@@ -6,6 +6,7 @@ const {
   DEFAULT_NETWORK_AUTHORIZATION_POLICY,
   getNetworkAuthorizationPolicy,
 } = require('../utils/networkAuthorizationPolicy');
+const { recordAuditEvent, getRequestIpAddress } = require('../utils/auditLogger');
 
 const PUBLIC_SETTING_KEYS = [
   'SIMULATION_MODE',
@@ -19,6 +20,7 @@ const PUBLIC_SETTING_KEYS = [
   'TLS_CERTIFICATE_WARNING_DAYS',
   'DEVICE_DOWN_FAILURE_THRESHOLD',
   'DEVICE_UP_RECOVERY_THRESHOLD',
+  'DOWN_DEVICE_MONITORING_MODE',
 ];
 
 const getSettings = async (req, res) => {
@@ -62,6 +64,13 @@ const updateSettings = async (req, res) => {
       if (key === 'DISCOVERY_AUTHORIZATION_MODE') {
         if (!['dual', 'subnet_registry'].includes(value)) {
           return res.status(400).json({ message: 'DISCOVERY_AUTHORIZATION_MODE must be dual or subnet_registry' });
+        }
+        continue;
+      }
+
+      if (key === 'DOWN_DEVICE_MONITORING_MODE') {
+        if (!['all_devices', 'up_devices_only'].includes(value)) {
+          return res.status(400).json({ message: 'DOWN_DEVICE_MONITORING_MODE must be all_devices or up_devices_only' });
         }
         continue;
       }
@@ -143,6 +152,23 @@ const updateSettings = async (req, res) => {
     for (const [key, value] of entries) {
       const persistedValue = key === 'NETWORK_AUTHORIZATION_POLICY' ? updates[key] : value;
       await Setting.findOneAndUpdate({ key }, { value: persistedValue }, { upsert: true });
+      const previousValue = currentValues[key] ?? null;
+      if (JSON.stringify(previousValue) !== JSON.stringify(persistedValue)) {
+        await recordAuditEvent({
+          action: 'SETTING_UPDATED',
+          category: key === 'EMERGENCY_STOP' ? 'EMERGENCY_STOP' : 'SETTING',
+          userId: req.user._id,
+          userName: req.user.name,
+          userEmail: req.user.email,
+          targetName: key,
+          ipAddress: getRequestIpAddress(req),
+          details: {
+            setting: key,
+            previousValue,
+            newValue: persistedValue,
+          },
+        });
+      }
       if (key === 'EMERGENCY_STOP') setEmergencyStop(value);
       if (key === 'DISCOVERY_AUTHORIZATION_MODE') {
         console.info(JSON.stringify({

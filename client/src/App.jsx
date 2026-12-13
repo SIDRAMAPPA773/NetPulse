@@ -14,6 +14,7 @@ const Alerts = lazy(() => import('./pages/Alerts'));
 const Reports = lazy(() => import('./pages/Reports'));
 const Settings = lazy(() => import('./pages/Settings'));
 const Subnets = lazy(() => import('./pages/Subnets'));
+const AuditLogs = lazy(() => import('./pages/AuditLogs'));
 
 const PageLoading = () => (
   <div className="flex min-h-[50vh] items-center justify-center" role="status" aria-live="polite">
@@ -41,6 +42,7 @@ const App = () => {
               <Route path="alerts" element={<Alerts />} />
               <Route path="reports" element={<Reports />} />
               <Route path="settings" element={<Settings />} />
+              <Route path="audit-logs" element={<AuditLogs />} />
             </Route>
           </Routes>
         </Suspense>

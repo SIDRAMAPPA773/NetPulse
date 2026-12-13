@@ -99,11 +99,28 @@ const getDashboardSummary = async (req, res) => {
     const totalDevices = await Device.countDocuments();
     const deviceIds = await Device.distinct('_id');
     const monitoringDevices = await Device.countDocuments({ monitoringStatus: true });
+    const [simulationSetting, downDeviceMonitoringSetting] = await Promise.all([
+      Setting.findOne({ key: 'SIMULATION_MODE' }),
+      Setting.findOne({ key: 'DOWN_DEVICE_MONITORING_MODE' }),
+    ]);
+    const availabilityScope = downDeviceMonitoringSetting?.value === 'up_devices_only'
+      ? 'up_devices_only'
+      : 'all_devices';
+    const availabilityDeviceFilter = {
+      monitoringStatus: true,
+      enrollmentStatus: 'approved',
+      monitoringTier: { $ne: 'observed' },
+      isPassiveOnly: { $ne: true },
+      ...(availabilityScope === 'up_devices_only' ? { status: { $ne: 'DOWN' } } : {}),
+    };
+    const [eligibleAvailabilityDevices, availabilityDeviceIds] = await Promise.all([
+      Device.countDocuments(availabilityDeviceFilter),
+      Device.distinct('_id', availabilityDeviceFilter),
+    ]);
     const onlineDevices = await Device.countDocuments({ status: 'UP' });
     const offlineDevices = await Device.countDocuments({ status: 'DOWN' });
     const warningDevices = await Device.countDocuments({ status: 'WARNING' });
     const unknownDevices = await Device.countDocuments({ status: 'UNKNOWN' });
-    const simulationSetting = await Setting.findOne({ key: 'SIMULATION_MODE' });
     const measurementSource = !simulationSetting || simulationSetting.value === true || simulationSetting.value === 'true'
       ? 'simulated'
       : 'real';
@@ -144,6 +161,47 @@ const getDashboardSummary = async (req, res) => {
         }
       }
     ]);
+
+    const availabilityWindowStart = new Date(Date.now() - 60 * 60 * 1000);
+    const availabilityMetricFilter = {
+      measurementSource,
+      validity: 'valid',
+      collectionStatus: measurementSource === 'real'
+        ? { $in: ['success', 'timeout'] }
+        : 'simulated',
+    };
+    const availabilityMetrics = await Metric.aggregate([
+      {
+        $match: {
+          device: { $in: availabilityDeviceIds },
+          createdAt: { $gte: availabilityWindowStart },
+          availability: { $ne: null },
+          ...availabilityMetricFilter,
+        },
+      },
+      {
+        $project: {
+          device: 1,
+          probeWeight: {
+            $cond: [{ $gt: ['$sampleCount', 0] }, '$sampleCount', 1],
+          },
+          successfulProbeEquivalent: {
+            $multiply: [
+              { $divide: ['$availability', 100] },
+              { $cond: [{ $gt: ['$sampleCount', 0] }, '$sampleCount', 1] },
+            ],
+          },
+        },
+      },
+      {
+        $group: {
+          _id: null,
+          successfulProbeEquivalent: { $sum: '$successfulProbeEquivalent' },
+          totalProbes: { $sum: '$probeWeight' },
+          observedDeviceIds: { $addToSet: '$device' },
+        },
+      },
+    ]);
     
     let totalLatency = 0;
     let totalPacketLoss = 0;
@@ -177,6 +235,17 @@ const getDashboardSummary = async (req, res) => {
     const avgPacketLoss = validPacketLossCount > 0 ? Number((totalPacketLoss / validPacketLossCount).toFixed(2)) : null;
     const avgCpu = validCpuCount > 0 ? Number((totalCpu / validCpuCount).toFixed(1)) : null;
     const avgMemory = validMemoryCount > 0 ? Number((totalMemory / validMemoryCount).toFixed(1)) : null;
+    const availabilityTotals = availabilityMetrics[0];
+    const availabilityObservedDevices = availabilityTotals?.observedDeviceIds?.length || 0;
+    const availabilityCoveragePercent = eligibleAvailabilityDevices > 0
+      ? Number(((availabilityObservedDevices / eligibleAvailabilityDevices) * 100).toFixed(1))
+      : null;
+    const measuredAvailabilityPercent = availabilityTotals?.totalProbes > 0
+      ? Number(((availabilityTotals.successfulProbeEquivalent / availabilityTotals.totalProbes) * 100).toFixed(1))
+      : null;
+    const networkAvailabilityPercent = availabilityObservedDevices > 0
+      ? measuredAvailabilityPercent
+      : null;
 
     res.json({
       totalDevices,
@@ -190,6 +259,11 @@ const getDashboardSummary = async (req, res) => {
       avgPacketLoss,
       avgCpu,
       avgMemory,
+      networkAvailabilityPercent,
+      availabilityObservedDevices,
+      eligibleAvailabilityDevices,
+      availabilityCoveragePercent,
+      availabilityScope,
       measurementSource,
       hasRecentRealTelemetry: Boolean(recentRealMeasurement),
       latestRealMeasurementAt: recentRealMeasurement?.createdAt || null,

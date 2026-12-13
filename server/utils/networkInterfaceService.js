@@ -135,7 +135,7 @@ function parseWindowsInterfaceData(adapterOutput, routeOutput) {
   const states = new Map(adapterList.map((adapter) => [
     adapter.Name,
     {
-      status: adapter.Status === 'Up' ? 'up' : 'down',
+      status: normalizeWindowsStatus(adapter.Status),
       description: adapter.InterfaceDescription || '',
     },
   ]));
@@ -144,6 +144,37 @@ function parseWindowsInterfaceData(adapterOutput, routeOutput) {
     route.NextHop,
   ]));
   return { states, gateways };
+}
+
+function normalizeWindowsStatus(status) {
+  const value = String(status || '').toLowerCase();
+  if (value === 'up' || value === 'connected') return 'up';
+  if (['down', 'disconnected', 'disabled', 'not present', 'media disconnected'].includes(value)) return 'down';
+  return 'unknown';
+}
+
+function parseWindowsCimInterfaceData(adapterOutput) {
+  const adapters = adapterOutput ? JSON.parse(adapterOutput) : [];
+  const adapterList = Array.isArray(adapters) ? adapters : [adapters];
+  const states = new Map(adapterList.filter((adapter) => adapter.Name).map((adapter) => {
+    const connectionStatus = adapter.NetConnectionStatus === null
+      || adapter.NetConnectionStatus === undefined
+      || adapter.NetConnectionStatus === ''
+      ? Number.NaN
+      : Number(adapter.NetConnectionStatus);
+    const status = adapter.Status
+      ? normalizeWindowsStatus(adapter.Status)
+      : adapter.NetEnabled === true || connectionStatus === 2
+      ? 'up'
+      : adapter.NetEnabled === false || [0, 4, 5, 6, 7, 13, 16, 17, 20].includes(connectionStatus)
+        ? 'down'
+        : 'unknown';
+    return [adapter.Name, {
+      status,
+      description: adapter.InterfaceDescription || '',
+    }];
+  }));
+  return states;
 }
 
 function parseLinuxInterfaceData(linkOutput, routeOutput) {
@@ -170,7 +201,8 @@ async function run(command, args) {
     });
     return stdout;
   } catch (error) {
-    console.warn(`Network interface query failed (${command}): ${error.message}`);
+    const detail = error.stderr?.trim() || error.message;
+    console.warn(`Network interface query failed (${command}): ${detail}`);
     return null;
   }
 }
@@ -183,17 +215,37 @@ async function getPlatformInterfaceData(platform) {
       '[pscustomobject]@{ adapters = $adapters; routes = $routes } | ConvertTo-Json -Depth 4 -Compress',
     ].join('; ');
     const output = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script]);
-    if (!output) return { states: new Map(), gateways: new Map() };
-    let data;
-    try {
-      data = JSON.parse(output);
-    } catch (error) {
-      console.error('Unable to parse Windows network interface data:', error);
-      return { states: new Map(), gateways: new Map() };
+    if (output) {
+      try {
+        const data = JSON.parse(output);
+        const adapters = Array.isArray(data.adapters) ? data.adapters : data.adapters ? [data.adapters] : [];
+        const routes = Array.isArray(data.routes) ? data.routes : data.routes ? [data.routes] : [];
+        const parsed = parseWindowsInterfaceData(JSON.stringify(adapters), JSON.stringify(routes));
+        if ([...parsed.states.values()].some((state) => state.status !== 'unknown')) {
+          return { ...parsed, statusAvailable: true };
+        }
+      } catch (error) {
+        console.error('Unable to parse Windows network interface data:', error);
+      }
     }
-    const adapters = Array.isArray(data.adapters) ? data.adapters : data.adapters ? [data.adapters] : [];
-    const routes = Array.isArray(data.routes) ? data.routes : data.routes ? [data.routes] : [];
-    return parseWindowsInterfaceData(JSON.stringify(adapters), JSON.stringify(routes));
+
+    const cimScript = [
+      '$adapters = @(Get-CimInstance -ClassName Win32_NetworkAdapter | Where-Object { $_.NetConnectionID } | ForEach-Object {',
+      '$status = if ($_.NetEnabled -eq $true -or $_.NetConnectionStatus -eq 2) { "Up" } elseif ($_.NetEnabled -eq $false -or $_.NetConnectionStatus -in @(0, 4, 5, 6, 7, 13, 16, 17, 20)) { "Disconnected" } else { "Unknown" }',
+      '[pscustomobject]@{ Name = [string]$_.NetConnectionID; Status = $status; InterfaceDescription = [string]$_.Name }',
+      '})',
+      '$adapters | ConvertTo-Json -Depth 3 -Compress',
+    ].join('; ');
+    const cimOutput = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cimScript]);
+    if (cimOutput) {
+      try {
+        const states = parseWindowsCimInterfaceData(cimOutput);
+        if (states.size > 0) return { states, gateways: new Map(), statusAvailable: true };
+      } catch (error) {
+        console.error('Unable to parse Windows CIM interface data:', error);
+      }
+    }
+    return { states: new Map(), gateways: new Map(), statusAvailable: false };
   }
 
   if (platform === 'linux') {
@@ -201,20 +253,20 @@ async function getPlatformInterfaceData(platform) {
       run('ip', ['-j', 'link', 'show']),
       run('ip', ['-4', '-j', 'route', 'show', 'default']),
     ]);
-    if (!links && !routes) return { states: new Map(), gateways: new Map() };
+    if (!links) return { states: new Map(), gateways: new Map(), statusAvailable: false };
     try {
-      return parseLinuxInterfaceData(links, routes);
+      return { ...parseLinuxInterfaceData(links, routes), statusAvailable: true };
     } catch (error) {
       console.error('Unable to parse Linux network interface data:', error);
-      return { states: new Map(), gateways: new Map() };
+      return { states: new Map(), gateways: new Map(), statusAvailable: false };
     }
   }
 
-  return { states: new Map(), gateways: new Map() };
+  return { states: new Map(), gateways: new Map(), statusAvailable: false };
 }
 
 async function detectNetworkInterfaces({ platform = process.platform, networkInterfaces = os.networkInterfaces() } = {}) {
-  const { states, gateways } = await getPlatformInterfaceData(platform);
+  const { states, gateways, statusAvailable } = await getPlatformInterfaceData(platform);
   const interfaces = Object.entries(networkInterfaces).flatMap(([name, entries]) => {
     const state = states.get(name) || {};
     const addresses = entries.map((entry) => {
@@ -240,6 +292,7 @@ async function detectNetworkInterfaces({ platform = process.platform, networkInt
         name,
         type: inferInterfaceType(name, state.description),
         status: state.status || 'unknown',
+        interfaceStatusAvailable: statusAvailable && ['up', 'down'].includes(state.status),
         description: state.description || null,
         defaultGateway: gateways.get(name) || null,
         ipv4,
@@ -265,4 +318,5 @@ module.exports = {
   getPolicyEligibleInterface,
   parseLinuxInterfaceData,
   parseWindowsInterfaceData,
+  parseWindowsCimInterfaceData,
 };

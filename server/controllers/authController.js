@@ -23,6 +23,7 @@ const loginUser = async (req, res) => {
         name: user.name,
         email: user.email,
         role: user.role,
+        accessRequestStatus: user.accessRequestStatus || 'none',
         token: generateToken(user._id),
       });
     } else {
@@ -62,6 +63,7 @@ const registerUser = async (req, res) => {
         name: user.name,
         email: user.email,
         role: user.role,
+        accessRequestStatus: user.accessRequestStatus || 'none',
         token: generateToken(user._id),
       });
     } else {
@@ -126,6 +128,7 @@ const googleLoginUser = async (req, res) => {
       name: user.name,
       email: user.email,
       role: user.role,
+      accessRequestStatus: user.accessRequestStatus || 'none',
       token: generateToken(user._id),
     });
   } catch (error) {
@@ -146,6 +149,7 @@ const getUserProfile = async (req, res) => {
         name: user.name,
         email: user.email,
         role: user.role,
+        accessRequestStatus: user.accessRequestStatus || 'none',
       });
     } else {
       res.status(404).json({ message: 'User not found' });

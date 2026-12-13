@@ -532,7 +532,6 @@ const DeviceDetails = () => {
           {[
             ['SNMP connectivity', displayedSnmpStatus, displayedSnmpReason],
             ['SNMP version', telemetryDiagnostics?.snmpVersion || (device.monitoringMethod === 'snmp' ? device.snmpVersion : 'Not configured'), null],
-            ['Agent availability', ...telemetryCollector('agent', 'NOT_CONFIGURED', 'No authenticated Windows or Linux host exporter is configured')],
             ['CPU collector', ...telemetryCollector('cpu', hardware.availability?.cpu || 'UNSUPPORTED', hardware.cpu?.reason || 'No supported CPU collector returned a value')],
             ['Memory collector', ...telemetryCollector('memory', hardware.availability?.memory || 'UNSUPPORTED', hardware.memory?.reason || 'No supported physical-memory collector returned a value')],
             ['Temperature collector', ...telemetryCollector('temperature', hardware.availability?.temperature || 'UNSUPPORTED', hardware.temperature?.reason || 'No supported environmental sensor OID responded')],
@@ -917,6 +916,41 @@ const DeviceDetails = () => {
             </p>
           </div>
         </div>
+        {latestMetric.traceroute && (
+          <div className="mt-4 rounded-xl border border-slate-200 bg-white p-3">
+            <h3 className="font-semibold text-slate-800">
+              Traceroute path to {latestMetric.traceroute.target || device.ipAddress}
+            </h3>
+            {latestMetric.traceroute.hops?.length ? (
+              <div className="mt-2 overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="text-slate-500">
+                    <tr>
+                      <th scope="col" className="py-2 pr-4">Hop</th>
+                      <th scope="col" className="py-2 pr-4">Address</th>
+                      <th scope="col" className="py-2">Response time</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {latestMetric.traceroute.hops.map((hop) => (
+                      <tr key={hop.hop} className="border-t border-slate-100">
+                        <td className="py-2 pr-4 font-mono">{hop.hop}</td>
+                        <td className="py-2 pr-4 font-mono">
+                          {hop.responding ? hop.address || 'Responded' : 'No response'}
+                        </td>
+                        <td className="py-2">
+                          {Number.isFinite(hop.responseTimeMs) ? `${hop.responseTimeMs} ms` : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="mt-2 text-xs text-slate-600">No hop details were returned.</p>
+            )}
+          </div>
+        )}
       </section>
 
       {/* Network Metrics Overview Strip */}

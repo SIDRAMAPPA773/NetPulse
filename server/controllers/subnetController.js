@@ -3,9 +3,12 @@ const Subnet = require('../models/Subnet');
 const Device = require('../models/Device');
 const Collector = require('../models/Collector');
 const DiscoveryJob = require('../models/DiscoveryJob');
-const { parseCidr, ipToNumber } = require('../utils/ipValidation');
+const Metric = require('../models/Metric');
+const Alert = require('../models/Alert');
+const { parseCidr, ipToNumber, enumerateHosts } = require('../utils/ipValidation');
 const { MAX_DISCOVERY_HOSTS } = require('../utils/networkSafety');
 const { cancelDiscoveryForSubnet } = require('../services/discoveryService');
+const { recordAuditEvent, getRequestIpAddress } = require('../utils/auditLogger');
 
 const UNSAFE_CIDRS = [
   '0.0.0.0/8',
@@ -57,7 +60,7 @@ function validateText(value, label, maxLength, required = false) {
   return null;
 }
 
-function audit(action, req, subnet, details = {}) {
+async function audit(action, req, subnet, details = {}) {
   console.info(JSON.stringify({
     event: `subnet.${action}`,
     actorId: String(req.user._id),
@@ -66,6 +69,20 @@ function audit(action, req, subnet, details = {}) {
     at: new Date().toISOString(),
     ...details,
   }));
+  await recordAuditEvent({
+    action: `SUBNET_${action.replace(/-/g, '_').toUpperCase()}`,
+    category: 'SUBNET',
+    userId: req.user?._id,
+    userName: req.user?.name,
+    userEmail: req.user?.email,
+    targetId: subnet?._id,
+    targetName: subnet?.name,
+    ipAddress: getRequestIpAddress(req),
+    details: {
+      cidr: subnet?.cidr || details.cidr || null,
+      ...details,
+    },
+  });
 }
 
 async function revokeCollectorsForSubnet(subnetId) {
@@ -197,15 +214,15 @@ const createSubnet = async (req, res) => {
       monitoringEnabled: false,
       discoveryScheduleEnabled: false,
     });
-    audit('created', req, subnet, { approvalStatus: 'pending' });
-    if (overlap) audit('overlap-permitted', req, subnet, {
+    await audit('created', req, subnet, { approvalStatus: 'pending' });
+    if (overlap) await audit('overlap-permitted', req, subnet, {
       overlappingSubnetId: String(overlap._id),
       reason: overlapPermissionReason.trim(),
     });
     res.status(201).json(subnet);
   } catch (error) {
     if (error.code === 11000) return res.status(409).json({ message: 'A subnet with this CIDR is already registered' });
-    console.error('Subnet creation failed:', error.name || 'UnknownError');
+    console.error('Subnet creation failed:', error.message || error.name || 'UnknownError');
     res.status(500).json({ message: 'Unable to register subnet' });
   }
 };
@@ -361,9 +378,9 @@ const updateSubnet = async (req, res) => {
     if (cidrChanged || subnet.status !== 'active' || subnet.approvalStatus !== 'approved' || !subnet.monitoringEnabled) {
       await revokeCollectorsForSubnet(subnet._id);
     }
-    audit('updated', req, subnet, { cidrChanged, status: subnet.status });
+    await audit('updated', req, subnet, { cidrChanged, status: subnet.status });
     if (Object.entries(previousAuthorization).some(([key, value]) => value !== subnet[key])) {
-      audit('authorization-updated', req, subnet, {
+      await audit('authorization-updated', req, subnet, {
         previous: previousAuthorization,
         current: {
           autoEnroll: subnet.autoEnroll,
@@ -375,9 +392,9 @@ const updateSubnet = async (req, res) => {
       });
     }
     if (status === 'disabled' && previousStatus !== 'disabled') {
-      audit('disabled', req, subnet);
+      await audit('disabled', req, subnet);
     }
-    if (overlap) audit('overlap-permitted', req, subnet, {
+    if (overlap) await audit('overlap-permitted', req, subnet, {
       overlappingSubnetId: String(overlap._id),
       reason: overlapPermissionReason.trim(),
     });
@@ -404,7 +421,7 @@ const approveSubnet = async (req, res) => {
     subnet.approvedBy = req.user._id;
     subnet.approvedAt = new Date();
     await subnet.save();
-    audit('approved', req, subnet);
+    await audit('approved', req, subnet);
     res.json(subnet);
   } catch (error) {
     console.error('Subnet approval failed:', error.name || 'UnknownError');
@@ -427,8 +444,8 @@ const disableSubnet = async (req, res) => {
       cancelDiscoveryForSubnet(subnet._id);
       await subnet.save();
       await revokeCollectorsForSubnet(subnet._id);
-      audit('disabled', req, subnet);
-      audit('authorization-updated', req, subnet, {
+      await audit('disabled', req, subnet);
+      await audit('authorization-updated', req, subnet, {
         monitoringEnabled: false,
         discoveryScheduleEnabled: false,
       });
@@ -452,9 +469,28 @@ const deleteSubnet = async (req, res) => {
       status: 'running',
     });
     if (runningJob) return res.status(409).json({ message: 'Subnet cannot be deleted while discovery is running for its CIDR' });
-    await revokeCollectorsForSubnet(subnet._id);
+    const hostRange = enumerateHosts(subnet.cidr, MAX_DISCOVERY_HOSTS);
+    if (!hostRange || hostRange.error) throw new Error('Stored subnet CIDR cannot be enumerated');
+    const devices = await Device.find({
+      $or: [
+        { subnet: subnet._id },
+        { subnet: null, ipAddress: { $in: hostRange.hosts } },
+      ],
+    }).select('_id').lean();
+    const deviceIds = devices.map((device) => device._id);
+    if (deviceIds.length) {
+      await Metric.deleteMany({
+        $or: [
+          { device: { $in: deviceIds } },
+          { deviceId: { $in: deviceIds } },
+        ],
+      });
+      await Alert.deleteMany({ device: { $in: deviceIds } });
+      await Device.deleteMany({ _id: { $in: deviceIds } });
+    }
+    await Collector.deleteMany({ subnet: subnet._id });
     await Subnet.deleteOne({ _id: subnet._id });
-    audit('deleted', req, subnet);
+    await audit('deleted', req, subnet);
     res.json({ message: 'Subnet removed' });
   } catch (error) {
     console.error('Subnet deletion failed:', error.name || 'UnknownError');

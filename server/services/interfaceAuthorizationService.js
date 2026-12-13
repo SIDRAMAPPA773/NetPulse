@@ -75,6 +75,9 @@ async function synchronizeConnectedInterfaces({ trigger = 'scheduled' } = {}) {
         : Promise.resolve([]),
       Subnet.find({}).lean(),
     ]);
+    const interfacesWithLinkState = detectedInterfaces.filter((networkInterface) => networkInterface.type !== 'loopback');
+    const interfaceStatusAvailable = interfacesWithLinkState.length > 0
+      && interfacesWithLinkState.every((networkInterface) => networkInterface.interfaceStatusAvailable !== false);
     const observed = new Map();
     const result = {
       skipped: false,
@@ -84,6 +87,9 @@ async function synchronizeConnectedInterfaces({ trigger = 'scheduled' } = {}) {
       skippedInterfaces: 0,
       reason: null,
     };
+    if (autoAuthorizationEnabled && !interfaceStatusAvailable) {
+      result.reason = 'interface_status_unavailable';
+    }
 
     if (autoAuthorizationEnabled) {
       for (const networkInterface of detectedInterfaces) {
@@ -218,10 +224,12 @@ async function synchronizeConnectedInterfaces({ trigger = 'scheduled' } = {}) {
           : 'automatic_interface_authorization_disabled';
     }
 
-    const managedSubnets = allSubnets.filter((subnet) => subnet.authorizationSource === 'interface_policy');
-    for (const subnet of managedSubnets) {
-      if (!observed.has(subnet.cidr) && await setInterfaceDisconnected(subnet, actorId)) {
-        result.disconnected += 1;
+    if (interfaceStatusAvailable) {
+      const managedSubnets = allSubnets.filter((subnet) => subnet.authorizationSource === 'interface_policy');
+      for (const subnet of managedSubnets) {
+        if (!observed.has(subnet.cidr) && await setInterfaceDisconnected(subnet, actorId)) {
+          result.disconnected += 1;
+        }
       }
     }
 

@@ -183,3 +183,49 @@ test('explicit auto-authorization policy can approve an exact pending subnet wit
   assert.equal(updateCalls[0].update.$set.approvalStatus, 'approved');
   assert.equal(updateCalls[0].update.$set.authorizationSource, 'interface_policy');
 });
+
+test('interface status query outage does not revoke a subnet authorization', async (t) => {
+  const subnet = {
+    _id: 'managed-subnet',
+    cidr: '10.38.27.0/24',
+    status: 'active',
+    approvalStatus: 'approved',
+    authorizationSource: 'interface_policy',
+    interfaceConnected: true,
+  };
+  let updateCalls = 0;
+  t.after(() => {
+    Setting.findOne = originalSettingFindOne;
+    Subnet.find = originalSubnetFind;
+    Subnet.updateOne = originalSubnetUpdateOne;
+    networkInterfaceService.detectNetworkInterfaces = originalDetectNetworkInterfaces;
+  });
+  Setting.findOne = async () => ({
+    value: {
+      mode: 'application_managed',
+      autoAuthorizeInterfaces: true,
+      interfaceTypes: ['wireless'],
+      maxHosts: 256,
+      configuredBy: '507f1f77bcf86cd799439011',
+    },
+  });
+  Subnet.find = () => ({ lean: async () => [{ ...subnet }] });
+  Subnet.updateOne = async () => {
+    updateCalls += 1;
+    return { modifiedCount: 1 };
+  };
+  networkInterfaceService.detectNetworkInterfaces = async () => [{
+    name: 'Wi-Fi',
+    type: 'wireless',
+    status: 'unknown',
+    interfaceStatusAvailable: false,
+    discoveryCidr: '10.38.27.0/24',
+    ipv4: [{ address: '10.38.27.191', internal: false }],
+  }];
+
+  const result = await synchronizeConnectedInterfaces({ trigger: 'test-outage' });
+
+  assert.equal(result.reason, 'interface_status_unavailable');
+  assert.equal(result.disconnected, 0);
+  assert.equal(updateCalls, 0);
+});

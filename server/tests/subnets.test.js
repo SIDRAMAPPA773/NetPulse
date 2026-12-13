@@ -8,6 +8,9 @@ const Device = require('../models/Device');
 const Collector = require('../models/Collector');
 const User = require('../models/User');
 const DiscoveryJob = require('../models/DiscoveryJob');
+const Metric = require('../models/Metric');
+const Alert = require('../models/Alert');
+const AuditLog = require('../models/AuditLog');
 const { calculateSubnet } = require('../controllers/subnetController');
 
 function createQuery(rows) {
@@ -67,13 +70,23 @@ test('subnet API validates, persists, authorizes, approves, disables and deletes
   const originalCreate = Subnet.create;
   const originalDeleteOne = Subnet.deleteOne;
   const originalDeviceAggregate = Device.aggregate;
+  const originalDeviceFind = Device.find;
+  const originalDeviceDeleteMany = Device.deleteMany;
   const originalDeviceUpdateMany = Device.updateMany;
   const originalCollectorUpdateMany = Collector.updateMany;
+  const originalCollectorDeleteMany = Collector.deleteMany;
   const originalJobExists = DiscoveryJob.exists;
+  const originalMetricDeleteMany = Metric.deleteMany;
+  const originalAlertDeleteMany = Alert.deleteMany;
+  const originalAuditCreate = AuditLog.create;
   const originalUserFindById = User.findById;
   const originalJwtSecret = process.env.JWT_SECRET;
   const originalConsoleInfo = console.info;
   const records = [];
+  let devices = [];
+  let metrics = [];
+  let alerts = [];
+  let collectors = [];
   let runningDiscovery = false;
   let nextId = 1;
   const ids = {
@@ -82,14 +95,40 @@ test('subnet API validates, persists, authorizes, approves, disables and deletes
   };
   process.env.JWT_SECRET = 'subnet-test-secret-with-at-least-32-characters';
   console.info = () => {};
+  AuditLog.create = async (entry) => entry;
 
   Subnet.find = (filter = {}) => {
     const excludedId = filter._id?.$ne;
     return createQuery(records.filter((item) => !excludedId || String(item._id) !== String(excludedId)));
   };
   Device.aggregate = async () => [];
+  Device.find = (filter) => {
+    const assignedSubnetId = filter.$or[0].subnet;
+    const unassignedHosts = filter.$or[1].ipAddress.$in;
+    return createQuery(devices.filter((device) => (
+      String(device.subnet || '') === String(assignedSubnetId)
+      || (device.subnet == null && unassignedHosts.includes(device.ipAddress))
+    )).map(({ _id }) => ({ _id })));
+  };
+  Device.deleteMany = async ({ _id: { $in: idsToDelete } }) => {
+    const idSet = new Set(idsToDelete.map(String));
+    devices = devices.filter((device) => !idSet.has(String(device._id)));
+  };
   Device.updateMany = async () => ({ modifiedCount: 0 });
   Collector.updateMany = async () => ({ modifiedCount: 0 });
+  Collector.deleteMany = async ({ subnet }) => {
+    collectors = collectors.filter((collector) => String(collector.subnet) !== String(subnet));
+  };
+  Metric.deleteMany = async ({ $or }) => {
+    const idsToDelete = new Set($or.flatMap((filter) => Object.values(filter)[0].$in.map(String)));
+    metrics = metrics.filter((metric) => (
+      !idsToDelete.has(String(metric.device)) && !idsToDelete.has(String(metric.deviceId))
+    ));
+  };
+  Alert.deleteMany = async ({ device: { $in: idsToDelete } }) => {
+    const idSet = new Set(idsToDelete.map(String));
+    alerts = alerts.filter((alert) => !idSet.has(String(alert.device)));
+  };
   Subnet.findById = (id) => records.find((item) => String(item._id) === String(id)) || null;
   Subnet.create = async (data) => {
     if (records.some((item) => item.cidr === data.cidr)) {
@@ -118,9 +157,15 @@ test('subnet API validates, persists, authorizes, approves, disables and deletes
     Subnet.create = originalCreate;
     Subnet.deleteOne = originalDeleteOne;
     Device.aggregate = originalDeviceAggregate;
+    Device.find = originalDeviceFind;
+    Device.deleteMany = originalDeviceDeleteMany;
     Device.updateMany = originalDeviceUpdateMany;
     Collector.updateMany = originalCollectorUpdateMany;
+    Collector.deleteMany = originalCollectorDeleteMany;
     DiscoveryJob.exists = originalJobExists;
+    Metric.deleteMany = originalMetricDeleteMany;
+    Alert.deleteMany = originalAlertDeleteMany;
+    AuditLog.create = originalAuditCreate;
     User.findById = originalUserFindById;
     console.info = originalConsoleInfo;
     if (originalJwtSecret === undefined) delete process.env.JWT_SECRET;
@@ -256,7 +301,34 @@ test('subnet API validates, persists, authorizes, approves, disables and deletes
   const blockedDelete = await request(`/${created._id}`, 'DELETE', adminToken);
   assert.equal(blockedDelete.status, 409);
   runningDiscovery = false;
+  const linkedDeviceId = '000000000000000000000101';
+  const unassignedDeviceId = '000000000000000000000102';
+  const overlappingSubnetDeviceId = '000000000000000000000103';
+  const otherSubnetId = '000000000000000000000099';
+  devices = [
+    { _id: linkedDeviceId, subnet: created._id, ipAddress: '192.0.2.10' },
+    { _id: unassignedDeviceId, subnet: null, ipAddress: '192.168.51.10' },
+    { _id: overlappingSubnetDeviceId, subnet: otherSubnetId, ipAddress: '192.168.51.11' },
+  ];
+  metrics = [
+    { device: linkedDeviceId },
+    { deviceId: unassignedDeviceId },
+    { device: overlappingSubnetDeviceId },
+  ];
+  alerts = [
+    { device: linkedDeviceId },
+    { device: unassignedDeviceId },
+    { device: overlappingSubnetDeviceId },
+  ];
+  collectors = [
+    { subnet: created._id },
+    { subnet: otherSubnetId },
+  ];
   const deleteResponse = await request(`/${created._id}`, 'DELETE', adminToken);
   assert.equal(deleteResponse.status, 200);
   assert.equal(records.some((item) => String(item._id) === created._id), false);
+  assert.deepEqual(devices.map(({ _id }) => _id), [overlappingSubnetDeviceId]);
+  assert.deepEqual(metrics.map((metric) => metric.device || metric.deviceId), [overlappingSubnetDeviceId]);
+  assert.deepEqual(alerts.map(({ device }) => device), [overlappingSubnetDeviceId]);
+  assert.deepEqual(collectors.map(({ subnet }) => subnet), [otherSubnetId]);
 });

@@ -1,0 +1,144 @@
+\documentclass[a4paper,conference]{IEEEtran}
+
+\usepackage{cite}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{url}
+
+\title{NetPulse: A Policy-Governed Network Monitoring and Performance Analysis System}
+
+\author{
+\IEEEauthorblockN{Dr. Shrihari M. Joshi, Indira G. Umarji, Manikant S. Adaragunchi, Sidramappa R. Halannavar, Swati K. Madapur, and Yashwitha P. Devaragudda}
+\IEEEauthorblockA{
+[Department or Program]\\
+[Institution Name]\\
+[City, Country]\\
+[Email Address or ORCID]
+}
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Small institutional networks need a practical way to observe device reachability, performance, and selected hardware telemetry while limiting monitoring to explicitly authorized network scopes. This paper presents NetPulse, a web-based network monitoring and performance-analysis system implemented with a React client, an Express service, and MongoDB. The system combines bounded Internet Control Message Protocol (ICMP) probes with optional Simple Network Management Protocol (SNMP) collection, records measurement provenance, and exposes time-series observations, device state, alerts, and reports through an authenticated interface. Discovery is governed by administrator-approved private subnets and enrollment controls; polling additionally respects device authorization and emergency-stop settings. A one-hour availability indicator is calculated from successful probe replies and is withheld when an eligible monitored device lacks a valid observation in the window. NetPulse is an implementation report rather than a performance evaluation: simulation is enabled by default, and no controlled field results are claimed. The paper describes the architecture, measurement definitions, safeguards, limitations, and an evaluation procedure for future deployment.
+\end{abstract}
+
+\begin{IEEEkeywords}
+network monitoring, ICMP, SNMP, availability, network management, telemetry, access control
+\end{IEEEkeywords}
+
+\section{Introduction}
+Network operators need timely evidence about reachability and performance to diagnose outages and distinguish device failure from missing or unsupported telemetry. Traditional monitoring systems can offer broad protocol coverage, but deployment and configuration may be difficult in small institutional environments. A monitoring application for this setting must also avoid probing arbitrary addresses and must explain when displayed values are simulated, unavailable, stale, or unsupported.
+
+NetPulse is a web-based system for managing a bounded inventory of network devices, collecting authorized telemetry, and presenting operational summaries. Its current measurements include ICMP round-trip time (RTT), packet loss, and per-window probe availability. When a device supports and is configured for it, SNMP collection can provide interface counters and selected hardware measurements. Device inventory, alerts, subnet approval, monitoring controls, performance charts, and report exports are provided through an authenticated client.
+
+This paper documents the implemented system and its measurement semantics. Its contributions are engineering contributions: (1) a policy-governed path from subnet approval to polling, (2) provenance-aware telemetry storage and presentation, and (3) explicit handling of incomplete availability coverage. The work does not claim a new network measurement algorithm or a validated production-scale performance result.
+
+\section{Background and Design Requirements}
+ICMP Echo is commonly used to test IP reachability and estimate round-trip delay \cite{rfc792}. SNMP provides a framework for monitoring and managing network devices, subject to agent support, credentials, and access policy \cite{rfc3411}. Packet-loss and delay-variation metrics require a defined observation process and reporting interval; standards such as RFC 2680 and RFC 3393 describe measurement frameworks for one-way loss and delay variation \cite{rfc2680,rfc3393}. NetPulse's ICMP RTT jitter is a practical consecutive-sample RTT difference, not a standards-conformant one-way IP packet-delay-variation measurement.
+
+The design follows five requirements:
+\begin{enumerate}
+  \item \textit{Bounded scope:} discovery and polling must be constrained to administrator-approved private subnets and authorized devices.
+  \item \textit{Non-destructive measurement:} collectors use bounded probes and read-only telemetry; they do not configure network devices.
+  \item \textit{Evidence provenance:} simulated and real observations must remain distinguishable.
+  \item \textit{Missing-data integrity:} unsupported or absent measurements must not be presented as measured zero.
+  \item \textit{Operational usability:} administrators need inventory, status, alerts, charts, and exportable summaries in one interface.
+\end{enumerate}
+
+\section{System Architecture}
+NetPulse follows a client--server architecture. The React client obtains authenticated data from the Express API and receives live updates over Socket.IO. MongoDB stores devices, metrics, settings, subnet approvals, discovery jobs, users, and alerts. A backend monitoring worker schedules polling and persists each observation with its collection status and measurement source.
+
+\begin{table}[t]
+\caption{Principal NetPulse components}
+\label{tab:components}
+\centering
+\begin{tabular}{p{0.22\columnwidth}p{0.68\columnwidth}}
+\toprule
+\textbf{Component} & \textbf{Responsibility}\\
+\midrule
+Web client & Inventory, dashboard, performance charts, topology, alerts, settings, and reports.\\
+API service & Authentication, authorization, configuration, discovery operations, and telemetry queries.\\
+Monitoring worker & Scheduled ICMP probes, optional SNMP collection, state transitions, and metric persistence.\\
+MongoDB & Durable storage for inventory, configuration, observations, and operational records.\\
+Socket.IO & Realtime delivery of device and metric updates to connected clients.\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The dashboard separates current inventory reachability from the time-windowed availability indicator. Device health scores are calculated separately from the fleet availability SLI. The performance page plots stored device observations and can filter a selected device or time range. In fleet mode, chart points are pooled observations from multiple devices, rather than a per-device aggregate line.
+
+\section{Monitoring and Measurement Model}
+\subsection{ICMP observations}
+In real mode, the monitoring worker sends a bounded set of five ICMP Echo probes per observation window, with a one-second timeout and a 250-ms inter-probe delay. Each successful reply contributes an RTT sample. If \(n\) probes are attempted and \(s\) receive a reply, the window packet loss and availability are:
+\begin{equation}
+L = 100 \frac{n-s}{n}, \qquad
+A = 100 \frac{s}{n}, \qquad n > 0.
+\label{eq:window}
+\end{equation}
+The window RTT average is computed over successful replies with valid RTT values. Minimum, maximum, standard deviation, and selected percentiles are also stored when enough samples exist. Jitter is implemented as the mean absolute difference between consecutive successful RTT values:
+\begin{equation}
+J = \frac{1}{m-1}\sum_{k=2}^{m}|r_k-r_{k-1}|,\qquad m \geq 2,
+\label{eq:jitter}
+\end{equation}
+where \(r_k\) is the \(k\)-th successful RTT sample in probe order. This is an RTT-derived variation measure and should not be interpreted as one-way delay variation.
+
+The device polling interval is configurable from 10 to 3600 seconds and defaults to 30 seconds. A scheduler checks for work every 10 seconds, while device-specific due times determine when each poll may run. Consecutive completed failures and successes drive DOWN and recovery transitions; collection/configuration errors do not count as reachability failures. The default thresholds are three failures to mark a device DOWN and two successful cycles to confirm recovery.
+
+\subsection{SNMP and supplementary telemetry}
+SNMP polling is optional and depends on a reachable SNMP agent, administrator-provided credentials, and supported object identifiers. Implemented collection includes system identity and uptime, selected IF-MIB interface counters, interface status and speed, errors and discards, and selected CPU, memory, or Cisco environmental values when supported. High-capacity counters are preferred where available; counter resets, interface changes, first observations, and missing values produce unavailable rates rather than fabricated values. Unsupported values are retained as unavailable with diagnostic reasons.
+
+The system also supports configured TCP, DNS, HTTP/HTTPS, and route-tracing checks. These are bounded checks and are only executed when enabled and authorized. Discovery can use ICMP, hostname resolution, neighbor information, and SNMP identity to enrich inventory, but device-type classification is heuristic and is not a reliable means of determining whether a host is a phone, laptop, or desktop.
+
+\subsection{Fleet availability and coverage}
+The dashboard's one-hour Network Availability indicator is an ICMP probe-success SLI, not an SLA and not a composite health score. For each valid observation window \(i\), let \(A_i\) be its availability percentage and \(w_i\) its attempted probe count. The probe-weighted result is:
+\begin{equation}
+A_{\mathrm{fleet}} =
+100 \frac{\sum_i (A_i/100)w_i}{\sum_i w_i}.
+\label{eq:fleet}
+\end{equation}
+The indicator uses observations from the selected telemetry source and only includes valid samples in the preceding hour. Coverage is measured against eligible monitored devices: approved devices with monitoring enabled that are not passive-only. If any eligible device has no valid observation during the window, the dashboard withholds the fleet percentage and reports incomplete device coverage. This prevents a set of successful probes from implying complete fleet availability when an offline or unobserved device has no sample. The metric measures IP-level ICMP reachability only; it does not demonstrate application availability or user-perceived service quality.
+
+\subsection{Telemetry provenance and simulation}
+Simulation mode is enabled by default in the current configuration. Simulated observations are marked as simulated in storage and are not measurements of the deployed network. In real mode, failed or unavailable collections are represented through status fields and null metric values with reasons where available. Dashboard and chart users must verify the selected engine mode and observation provenance before interpreting values as live network evidence.
+
+\section{Authorization and Operational Safeguards}
+Subnet discovery requires an active, administrator-approved private subnet and is limited to at most 256 usable host addresses per subnet. Registering or approving a subnet does not itself initiate discovery; an administrator explicitly starts or schedules discovery. Device enrollment and monitoring authorization are separate controls. Real polling additionally requires approved enrollment, enabled monitoring, an authorized subnet, and compliance with the selected network policy. An emergency-stop setting can halt probing.
+
+The system provides administrator and viewer roles. New public registrations receive the viewer role; elevated permissions require an administrator decision. SNMP credentials are stored server-side with encryption support and are excluded from ordinary device responses. SNMP access should use read-only credentials and approved targets. The implementation is intended for controlled, authorized networks and should not be exposed as an unauthenticated internet-facing scanner.
+
+An optional UP-only policy reduces collection for devices already marked DOWN: it retains ICMP checks for recovery while skipping other telemetry until the device responds. Performance views can exclude DOWN-device samples under that policy. Inventory and alerts continue to show offline devices, since hiding them would obscure operational state.
+
+\section{Implementation}
+The frontend is implemented in React and Vite. The backend uses Node.js, Express, Mongoose, and MongoDB, with Socket.IO for live client updates. The metric model stores timestamped observations, source labels, collection status, validity, reachability evidence, protocol-specific data, and optional hardware metrics. REST endpoints provide dashboard summaries, inventory, performance history, reports, and settings. The client formats these records into time-series charts and operational tables.
+
+The monitoring scheduler and discovery guard are process-local. Consequently, the current deployment model assumes one backend process; horizontal replication would require a distributed scheduler lease and shared rate limiting. SNMP support varies by vendor and configuration. Discovery classification may use hostname, MAC vendor, open ports, or SNMP system description and should be treated as an inventory hint, not a definitive classification.
+
+\section{Evaluation Plan and Limitations}
+This paper reports system design and implementation, not a controlled performance evaluation. Simulation mode supports interface development but cannot establish real network accuracy, scalability, or reliability. No measured latency, throughput, discovery precision, or resource utilization results are claimed here.
+
+A future evaluation should use a controlled lab with documented devices and a reference measurement source. It should include: (1) known reachable and blocked targets, (2) configured and unconfigured SNMP agents, (3) induced packet loss and latency, (4) subnet authorization and emergency-stop tests, and (5) increasing inventory sizes within the supported discovery cap. For each scenario, record the configured probe schedule, expected outcome, observed outcome, measurement source, sample count, collection errors, and end-to-end update delay. Results should report distributions and confidence intervals rather than a single favorable run.
+
+Current limitations include dependency on ICMP response policy, vendor-specific SNMP support, heuristic device identification, lack of verified topology edges without observed neighbor data, simulation being enabled by default, and a process-local scheduler. The availability SLI is intentionally narrower than a full network-health model. It does not account for service criticality, user traffic, application checks, or SLA weighting.
+
+\section{Conclusion}
+NetPulse implements a policy-governed monitoring workflow that combines bounded ICMP reachability measurements, optional SNMP telemetry, authenticated operational views, and explicit source and coverage information. Its one-hour availability SLI is based on attempted probes and is withheld when eligible monitored devices lack observations, avoiding a misleading fleet percentage based only on responding devices. The present work establishes an implementation foundation; controlled real-network evaluation and broader deployment validation remain future work.
+
+\begin{thebibliography}{00}
+\bibitem{rfc792}
+J. Postel, ``Internet Control Message Protocol,'' RFC 792, Internet Engineering Task Force, Sep. 1981. [Online]. Available: \url{https://www.rfc-editor.org/rfc/rfc792}
+
+\bibitem{rfc3411}
+D. Harrington, R. Presuhn, and B. Wijnen, ``An Architecture for Describing Simple Network Management Protocol (SNMP) Management Frameworks,'' RFC 3411, Internet Engineering Task Force, Dec. 2002. [Online]. Available: \url{https://www.rfc-editor.org/rfc/rfc3411}
+
+\bibitem{rfc2680}
+G. Almes, S. Kalidindi, and M. Zekauskas, ``A One-way Packet Loss Metric for IPPM,'' RFC 2680, Internet Engineering Task Force, Sep. 1999. [Online]. Available: \url{https://www.rfc-editor.org/rfc/rfc2680}
+
+\bibitem{rfc3393}
+C. Demichelis and P. Chimento, ``IP Packet Delay Variation Metric for IP Performance Metrics (IPPM),'' RFC 3393, Internet Engineering Task Force, Nov. 2002. [Online]. Available: \url{https://www.rfc-editor.org/rfc/rfc3393}
+\end{thebibliography}
+
+\end{document}

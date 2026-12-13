@@ -7,6 +7,14 @@ const userSchema = new mongoose.Schema({
   password: { type: String, required: true, minlength: 12 },
   googleId: { type: String, unique: true, sparse: true },
   role: { type: String, enum: ['admin', 'viewer'], default: 'viewer' },
+  accessRequestStatus: {
+    type: String,
+    enum: ['none', 'pending', 'approved', 'rejected'],
+    default: 'none',
+  },
+  accessRequestedAt: { type: Date, default: null },
+  accessRequestReviewedAt: { type: Date, default: null },
+  accessRequestReviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
 }, { timestamps: true });
 
 userSchema.pre('save', async function () {
