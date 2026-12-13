@@ -175,6 +175,9 @@ const Devices = () => {
         ? { ...d, ...updatedDevice }
         : d));
     };
+    const handleDeviceDeleted = ({ deviceId }) => {
+      setDevices(prev => prev.filter(device => device._id !== deviceId));
+    };
     const handleMetricAdded = (metric) => {
       const deviceId = typeof metric.device === 'object' ? metric.device?._id : metric.device;
       setDevices(prev => prev.map(device => device._id === deviceId ? {
@@ -187,6 +190,7 @@ const Devices = () => {
     };
     if (socket) {
       socket.on('deviceUpdated', handleDeviceUpdated);
+      socket.on('deviceDeleted', handleDeviceDeleted);
       socket.on('metricAdded', handleMetricAdded);
     }
 
@@ -194,6 +198,7 @@ const Devices = () => {
       scanController.current?.abort();
       if (socket) {
         socket.off('deviceUpdated', handleDeviceUpdated);
+        socket.off('deviceDeleted', handleDeviceDeleted);
         socket.off('metricAdded', handleMetricAdded);
       }
     };

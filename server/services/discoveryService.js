@@ -1,5 +1,7 @@
 const snmp = require('net-snmp');
 const Device = require('../models/Device');
+const Metric = require('../models/Metric');
+const Alert = require('../models/Alert');
 const DiscoveryJob = require('../models/DiscoveryJob');
 const Setting = require('../models/Setting');
 const Subnet = require('../models/Subnet');
@@ -32,6 +34,7 @@ const {
   reconcileDeviceIdentity,
 } = require('../utils/deviceReconciliation');
 const socketService = require('./socketService');
+const { normalizeMac } = require('../utils/neighbourService');
 
 const DISCOVERY_CONCURRENCY = Number.isInteger(Number(process.env.DISCOVERY_MAX_CONCURRENCY))
   ? Math.min(16, Math.max(1, Number(process.env.DISCOVERY_MAX_CONCURRENCY)))
@@ -94,6 +97,96 @@ function emitAdminEvent(event, payload) {
     if (error?.message !== 'Socket.io not initialized') throw error;
     console.warn(`Discovery ${event} socket is unavailable; continuing without realtime notification`);
   }
+}
+
+function getMacAddressVariants(macAddress) {
+  const normalized = normalizeMac(macAddress);
+  if (!normalized) return [];
+  const compact = normalized.replace(/:/g, '');
+  const ciscoFormatted = `${compact.slice(0, 4)}.${compact.slice(4, 8)}.${compact.slice(8)}`;
+  return [...new Set([
+    normalized,
+    normalized.toLowerCase(),
+    normalized.replace(/:/g, '-'),
+    normalized.replace(/:/g, '-').toLowerCase(),
+    compact,
+    compact.toLowerCase(),
+    ciscoFormatted,
+    ciscoFormatted.toLowerCase(),
+  ])];
+}
+
+async function consolidateDuplicateMacDevices(canonicalDevice, duplicateDevices) {
+  if (!duplicateDevices.length) return;
+  const duplicateIds = duplicateDevices.map((device) => device._id);
+  const snmpFields = [
+    'snmpCommunity',
+    'snmpVersion',
+    'snmpInterfaceIndex',
+    'snmpSecurityLevel',
+    'snmpSecurityName',
+    'snmpAuthProtocol',
+    'snmpAuthKey',
+    'snmpPrivProtocol',
+    'snmpPrivKey',
+    'snmpContext',
+  ];
+
+  for (const duplicateDevice of duplicateDevices) {
+    const copySnmpSettings = canonicalDevice.monitoringMethod !== 'snmp'
+      && duplicateDevice.monitoringMethod === 'snmp';
+    if (copySnmpSettings) {
+      canonicalDevice.monitoringMethod = 'snmp';
+    }
+    for (const field of snmpFields) {
+      if ((copySnmpSettings || canonicalDevice[field] === undefined || canonicalDevice[field] === null || canonicalDevice[field] === '')
+        && duplicateDevice[field] !== undefined && duplicateDevice[field] !== null && duplicateDevice[field] !== '') {
+        canonicalDevice[field] = duplicateDevice[field];
+      }
+    }
+    if (duplicateDevice.enrollmentStatus === 'approved') canonicalDevice.enrollmentStatus = 'approved';
+    for (const field of ['configuredTcpPorts', 'configuredHttpChecks', 'configuredDnsChecks']) {
+      if (!canonicalDevice[field]?.length && duplicateDevice[field]?.length) {
+        canonicalDevice[field] = duplicateDevice[field];
+      }
+    }
+    if (duplicateDevice.tracerouteEnabled && !canonicalDevice.tracerouteEnabled) {
+      canonicalDevice.tracerouteEnabled = true;
+      canonicalDevice.tracerouteMaxHops = duplicateDevice.tracerouteMaxHops;
+    }
+    for (const field of ['ipAddressChanges', 'observedMacChanges', 'observedHostnameChanges']) {
+      const current = Array.isArray(canonicalDevice[field]) ? canonicalDevice[field] : [];
+      const previous = Array.isArray(duplicateDevice[field]) ? duplicateDevice[field] : [];
+      canonicalDevice[field] = [...current, ...previous]
+        .sort((left, right) => new Date(left.observedAt || 0) - new Date(right.observedAt || 0))
+        .slice(-100);
+    }
+  }
+
+  await Metric.updateMany(
+    {
+      $or: [
+        { device: { $in: duplicateIds } },
+        { deviceId: { $in: duplicateIds } },
+      ],
+    },
+    { $set: { device: canonicalDevice._id, deviceId: canonicalDevice._id } },
+  );
+  await Alert.updateMany(
+    { device: { $in: duplicateIds } },
+    { $set: { device: canonicalDevice._id } },
+  );
+  await Device.deleteMany({ _id: { $in: duplicateIds } });
+  for (const duplicateId of duplicateIds) {
+    emitAdminEvent('deviceDeleted', { deviceId: String(duplicateId) });
+  }
+
+  console.info(JSON.stringify({
+    event: 'device.mac-deduplicated',
+    canonicalDeviceId: String(canonicalDevice._id),
+    removedDeviceIds: duplicateIds.map(String),
+    at: new Date().toISOString(),
+  }));
 }
 
 async function configuredSnmpIdentity(device, rateLimiter, signal) {
@@ -462,7 +555,9 @@ async function runReservedDiscovery({
     await progressWrites;
 
     const discoveredIps = discovered.map((device) => device.ipAddress);
-    const macAddresses = discovered.map((device) => device.macAddress).filter(Boolean);
+    const macAddresses = [...new Set(discovered.flatMap((device) => (
+      getMacAddressVariants(device.macAddress)
+    )))];
     const existing = await Device.find({
       $or: [
         { ipAddress: { $in: discoveredIps } },
@@ -470,7 +565,7 @@ async function runReservedDiscovery({
         { subnet: subnet._id },
       ],
     })
-      .select('+snmpCommunity +snmpAuthKey +snmpPrivKey _id ipAddress monitoringStatus enrollmentStatus status lastSeen lastVerifiedAt reachabilityMethod macAddress snmpSysName vendor hostname subnet enrollmentSource consecutiveFailureCount consecutiveRecoveryCount');
+      .select('+snmpCommunity +snmpAuthKey +snmpPrivKey _id ipAddress monitoringMethod monitoringStatus enrollmentStatus status lastSeen lastVerifiedAt lastDiscoveredAt createdAt updatedAt reachabilityMethod macAddress snmpSysName vendor hostname subnet enrollmentSource configuredTcpPorts configuredHttpChecks configuredDnsChecks tracerouteEnabled tracerouteMaxHops ipAddressChanges observedMacChanges observedHostnameChanges consecutiveFailureCount consecutiveRecoveryCount');
     const existingByIp = new Map(existing.map((device) => [device.ipAddress, device]));
     const approvedHosts = new Set(approval.hosts);
     let enrolledCount = 0;
@@ -478,22 +573,52 @@ async function runReservedDiscovery({
     let duplicateCount = 0;
     for (const candidate of discovered) {
       let device = findIdentityMatch(candidate, existing, approvedHosts, subnet._id);
-      const isIpReconciliation = device && device.ipAddress !== candidate.ipAddress;
-      if (isIpReconciliation) {
-        const conflictingDevice = existingByIp.get(candidate.ipAddress);
-        if (conflictingDevice && String(conflictingDevice._id) !== String(device._id)) {
-          device = null;
-        } else {
-          existingByIp.delete(candidate.ipAddress);
-          await reconcileDeviceIdentity(device, candidate, { subnetId: subnet._id });
-          existingByIp.set(candidate.ipAddress, device);
+      const candidateMac = normalizeMac(candidate.macAddress);
+      const duplicateMacDevices = device && candidateMac
+        ? existing.filter((entry) => (
+          String(entry._id) !== String(device._id)
+          && normalizeMac(entry.macAddress) === candidateMac
+        ))
+        : [];
+      const conflictingDevice = existingByIp.get(candidate.ipAddress);
+      const conflictingDeviceHasSameMac = candidateMac
+        && conflictingDevice
+        && normalizeMac(conflictingDevice.macAddress) === candidateMac;
+      const hasIpConflict = device
+        && device.ipAddress !== candidate.ipAddress
+        && conflictingDevice
+        && String(conflictingDevice._id) !== String(device._id)
+        && !conflictingDeviceHasSameMac;
+      if (hasIpConflict) device = null;
+      if (device && duplicateMacDevices.length) {
+        await consolidateDuplicateMacDevices(device, duplicateMacDevices);
+        duplicateCount += duplicateMacDevices.length;
+        for (const duplicateDevice of duplicateMacDevices) {
+          existingByIp.delete(duplicateDevice.ipAddress);
+        }
+        const removedIds = new Set(duplicateMacDevices.map((entry) => String(entry._id)));
+        for (let index = existing.length - 1; index >= 0; index -= 1) {
+          if (removedIds.has(String(existing[index]._id))) existing.splice(index, 1);
         }
       }
-      if (!device && candidate.macAddress) {
+
+      const isIpReconciliation = device && device.ipAddress !== candidate.ipAddress;
+      const hasMatchingMac = device
+        && candidateMac
+        && normalizeMac(device.macAddress) === candidateMac;
+      const isSubnetReconciliation = hasMatchingMac
+        && String(device.subnet || '') !== String(subnet._id);
+      const isIdentityReconciliation = Boolean(isIpReconciliation || isSubnetReconciliation);
+      if (isIdentityReconciliation) {
+        existingByIp.delete(device.ipAddress);
+        await reconcileDeviceIdentity(device, candidate, { subnetId: subnet._id, save: false });
+        existingByIp.set(candidate.ipAddress, device);
+      }
+      if (!device && candidateMac) {
         const duplicateDevice = existing.find((entry) => (
           entry.ipAddress !== candidate.ipAddress
           && entry.macAddress
-          && entry.macAddress.toLowerCase() === candidate.macAddress.toLowerCase()
+          && normalizeMac(entry.macAddress) === candidateMac
         ));
         if (duplicateDevice) {
           candidate.isDuplicate = true;
@@ -585,7 +710,7 @@ async function runReservedDiscovery({
         if (candidate.snmpSysName) device.snmpSysName = candidate.snmpSysName;
         if (!device.vendor || device.vendor === 'Unknown') device.vendor = candidate.vendor;
         if (!device.hostname && candidate.hostname) device.hostname = candidate.hostname;
-        if (!isIpReconciliation) await device.save();
+        await device.save();
         emitAdminEvent('deviceUpdated', device.toJSON());
       }
       if (device) candidate.deviceId = String(device._id);

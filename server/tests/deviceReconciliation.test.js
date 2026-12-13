@@ -81,23 +81,34 @@ test('hotspot IP reconciliation updates the enrolled device in place and preserv
   assert.equal(saveCount, 1);
 });
 
-test('identity reconciliation does not cross the approved subnet boundary', () => {
+test('MAC identity can reconcile a device across approved subnet boundaries', async () => {
+  const device = {
+    _id: 'device-1',
+    ipAddress: '10.0.0.20',
+    macAddress: 'AA:BB:CC:DD:EE:FF',
+    snmpSysName: 'phone-router',
+    subnet: 'other-subnet',
+    async save() {},
+  };
   const match = findIdentityMatch(
     {
       ipAddress: '192.168.43.21',
       macAddress: 'aa-bb-cc-dd-ee-ff',
       snmpSysName: 'phone-router',
     },
-    [{
-      _id: 'device-1',
-      ipAddress: '10.0.0.20',
-      macAddress: 'AA:BB:CC:DD:EE:FF',
-      snmpSysName: 'phone-router',
-      subnet: 'other-subnet',
-    }],
+    [device],
     new Set(['192.168.43.21']),
     'subnet-1',
   );
 
-  assert.equal(match, null);
+  assert.equal(match, device);
+  const result = await reconcileDeviceIdentity(device, {
+    ipAddress: '192.168.43.21',
+    macAddress: 'AA:BB:CC:DD:EE:FF',
+  }, {
+    subnetId: 'subnet-1',
+  });
+  assert.equal(result.changed, true);
+  assert.equal(device.ipAddress, '192.168.43.21');
+  assert.equal(device.subnet, 'subnet-1');
 });

@@ -11,15 +11,36 @@ function isDeviceInApprovedSubnet(device, approvedHosts, subnetId) {
     || approvedHosts.has(device?.ipAddress);
 }
 
+function compareMacMatchRecency(left, right) {
+  const leftManual = left.enrollmentSource === 'manual' ? 1 : 0;
+  const rightManual = right.enrollmentSource === 'manual' ? 1 : 0;
+  if (leftManual !== rightManual) return rightManual - leftManual;
+
+  const leftTime = new Date(left.lastDiscoveredAt || left.updatedAt || left.createdAt || 0).getTime();
+  const rightTime = new Date(right.lastDiscoveredAt || right.updatedAt || right.createdAt || 0).getTime();
+  return rightTime - leftTime || String(left._id).localeCompare(String(right._id));
+}
+
 function findIdentityMatch(candidate, devices, approvedHosts, subnetId) {
   const candidateMac = normalizeMac(candidate?.macAddress);
   const candidateSysName = normalizeSysName(candidate?.snmpSysName);
   const eligibleDevices = devices.filter((device) => (
     isDeviceInApprovedSubnet(device, approvedHosts, subnetId)
   ));
+  const macMatches = candidateMac
+    ? devices.filter((device) => normalizeMac(device.macAddress) === candidateMac)
+    : [];
+  const latestMacMatch = macMatches.sort(compareMacMatchRecency)[0];
 
-  return eligibleDevices.find((device) => device.ipAddress === candidate.ipAddress)
-    || (candidateMac && eligibleDevices.find((device) => normalizeMac(device.macAddress) === candidateMac))
+  const subnetMacMatch = candidateMac
+    ? eligibleDevices
+      .filter((device) => normalizeMac(device.macAddress) === candidateMac)
+      .sort(compareMacMatchRecency)[0]
+    : null;
+
+  return subnetMacMatch
+    || latestMacMatch
+    || eligibleDevices.find((device) => device.ipAddress === candidate.ipAddress)
     || (candidateSysName && eligibleDevices.find((device) => (
       normalizeSysName(device.snmpSysName) === candidateSysName
     )))
@@ -30,13 +51,16 @@ async function reconcileDeviceIdentity(device, candidate, {
   subnetId,
   reason = 'approved-subnet-discovery',
   now = new Date(),
+  save = true,
 } = {}) {
   if (!device || !candidate?.ipAddress) return { changed: false, device };
 
   const previousIpAddress = device.ipAddress;
+  const previousSubnetId = device.subnet ? String(device.subnet) : null;
   const nextMacAddress = normalizeMac(candidate.macAddress);
   const nextSysName = normalizeSysName(candidate.snmpSysName);
   const ipChanged = previousIpAddress !== candidate.ipAddress;
+  const subnetChanged = Boolean(subnetId && previousSubnetId !== String(subnetId));
 
   if (ipChanged) {
     device.ipAddressChanges = [
@@ -61,13 +85,22 @@ async function reconcileDeviceIdentity(device, candidate, {
 
   if (!device.macAddress && nextMacAddress) device.macAddress = nextMacAddress;
   if (nextSysName) device.snmpSysName = candidate.snmpSysName.trim();
-  if (!device.subnet && subnetId) device.subnet = subnetId;
+  if (subnetChanged) {
+    device.subnet = subnetId;
+    console.info(JSON.stringify({
+      event: 'device.subnet-reconciled',
+      deviceId: String(device._id),
+      previousSubnetId,
+      newSubnetId: String(subnetId),
+      at: now.toISOString(),
+    }));
+  }
   device.lastSeen = now;
   device.lastVerifiedAt = now;
   device.lastDiscoveredAt = now;
-  await device.save();
+  if (save) await device.save();
 
-  return { changed: ipChanged, device };
+  return { changed: ipChanged || subnetChanged, device };
 }
 
 module.exports = {

@@ -1,6 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const Device = require('../models/Device');
+const Metric = require('../models/Metric');
+const Alert = require('../models/Alert');
 const DiscoveryJob = require('../models/DiscoveryJob');
 const Setting = require('../models/Setting');
 const Subnet = require('../models/Subnet');
@@ -24,6 +26,9 @@ function installDiscoveryMocks(t, {
   const originals = {
     deviceFind: Device.find,
     deviceCreate: Device.create,
+    deviceDeleteMany: Device.deleteMany,
+    metricUpdateMany: Metric.updateMany,
+    alertUpdateMany: Alert.updateMany,
     subnetFind: Subnet.find,
     subnetFindById: Subnet.findById,
     jobCreate: DiscoveryJob.create,
@@ -38,6 +43,9 @@ function installDiscoveryMocks(t, {
     monitoringAllowlist: process.env.MONITORING_TARGET_ALLOWLIST,
   };
   const createdDevices = [];
+  const deletedDeviceIds = [];
+  const migratedMetricUpdates = [];
+  const migratedAlertUpdates = [];
   let nextJob;
   const subnet = {
     _id: subnetId,
@@ -82,6 +90,18 @@ function installDiscoveryMocks(t, {
     createdDevices.push(device);
     return device;
   };
+  Device.deleteMany = async ({ _id: { $in: ids } }) => {
+    deletedDeviceIds.push(...ids.map(String));
+    return { deletedCount: ids.length };
+  };
+  Metric.updateMany = async (filter, update) => {
+    migratedMetricUpdates.push({ filter, update });
+    return { modifiedCount: 0 };
+  };
+  Alert.updateMany = async (filter, update) => {
+    migratedAlertUpdates.push({ filter, update });
+    return { modifiedCount: 0 };
+  };
   icmpProbe.probeIcmp = probe || (async () => ({
     reachable: true,
     rttAvg: 2,
@@ -94,6 +114,9 @@ function installDiscoveryMocks(t, {
   t.after(() => {
     Device.find = originals.deviceFind;
     Device.create = originals.deviceCreate;
+    Device.deleteMany = originals.deviceDeleteMany;
+    Metric.updateMany = originals.metricUpdateMany;
+    Alert.updateMany = originals.alertUpdateMany;
     Subnet.find = originals.subnetFind;
     Subnet.findById = originals.subnetFindById;
     DiscoveryJob.create = originals.jobCreate;
@@ -109,7 +132,14 @@ function installDiscoveryMocks(t, {
     if (originals.monitoringAllowlist === undefined) delete process.env.MONITORING_TARGET_ALLOWLIST;
     else process.env.MONITORING_TARGET_ALLOWLIST = originals.monitoringAllowlist;
   });
-  return { subnet, createdDevices, get job() { return nextJob; } };
+  return {
+    subnet,
+    createdDevices,
+    deletedDeviceIds,
+    migratedMetricUpdates,
+    migratedAlertUpdates,
+    get job() { return nextJob; },
+  };
 }
 
 test('approved discovered devices auto-enroll as pending and cannot be monitored early', async (t) => {
@@ -235,13 +265,19 @@ test('existing manually configured devices are matched instead of duplicated or 
   assert.equal(result.devices[0].deviceId, manualDevice._id);
 });
 
-test('devices with a previously enrolled MAC address are marked as duplicates', async (t) => {
+test('a known MAC discovered on another subnet reuses the device and moves it to the latest subnet', async (t) => {
   const knownDevice = {
     _id: 'known-device',
     ipAddress: '10.88.0.2',
     macAddress: '00:11:22:33:44:55',
     enrollmentStatus: 'approved',
     monitoringStatus: false,
+    enrollmentSource: 'discovery',
+    subnet: 'older-subnet',
+    status: 'UNKNOWN',
+    monitoringMethod: 'icmp',
+    async save() {},
+    toJSON() { return { _id: this._id }; },
   };
   const fixture = installDiscoveryMocks(t, {
     subnetOverrides: { autoEnroll: true },
@@ -255,9 +291,107 @@ test('devices with a previously enrolled MAC address are marked as duplicates', 
   });
 
   assert.equal(fixture.createdDevices.length, 0);
+  assert.equal(result.duplicateCount, 0);
+  assert.equal(result.enrolledCount, 0);
+  assert.equal(Boolean(result.devices[0].isDuplicate), false);
+  assert.equal(result.devices[0].deviceId, knownDevice._id);
+  assert.equal(knownDevice.ipAddress, '10.88.0.1');
+  assert.equal(knownDevice.subnet, fixture.subnet._id);
+});
+
+test('MAC reconciliation does not replace a different device already using the target IP', async (t) => {
+  const knownDevice = {
+    _id: 'known-device',
+    ipAddress: '10.88.0.2',
+    macAddress: '00:11:22:33:44:55',
+    enrollmentStatus: 'approved',
+    enrollmentSource: 'discovery',
+    monitoringStatus: true,
+    subnet: 'older-subnet',
+    status: 'UP',
+    monitoringMethod: 'icmp',
+    async save() {},
+    toJSON() { return { _id: this._id }; },
+  };
+  const ipConflict = {
+    _id: 'ip-conflict',
+    ipAddress: '10.88.0.1',
+    macAddress: '00:11:22:33:44:66',
+    enrollmentStatus: 'approved',
+    enrollmentSource: 'discovery',
+    monitoringStatus: true,
+    subnet: 'current-subnet',
+    status: 'UP',
+    monitoringMethod: 'icmp',
+    async save() {},
+    toJSON() { return { _id: this._id }; },
+  };
+  const fixture = installDiscoveryMocks(t, {
+    subnetOverrides: { autoEnroll: true },
+    existingDevices: [knownDevice, ipConflict],
+    neighborEntries: new Map([['10.88.0.1', { macAddress: knownDevice.macAddress }]]),
+  });
+  const result = await runDiscoveryForSubnet({
+    subnetId: fixture.subnet._id,
+    requestedBy: 'admin-id',
+    options: { resolveDns: false, checkServices: false, ports: [] },
+  });
+
+  assert.equal(fixture.createdDevices.length, 0);
+  assert.equal(fixture.deletedDeviceIds.length, 0);
   assert.equal(result.duplicateCount, 1);
   assert.equal(result.devices[0].isDuplicate, true);
-  assert.equal(result.devices[0].duplicateDeviceId, knownDevice._id);
+  assert.equal(knownDevice.ipAddress, '10.88.0.2');
+  assert.equal(ipConflict.macAddress, '00:11:22:33:44:66');
+});
+
+test('duplicate discovered records with the same MAC consolidate their metric and alert history', async (t) => {
+  const knownDevice = {
+    _id: 'known-device',
+    ipAddress: '10.88.0.1',
+    macAddress: '00:11:22:33:44:55',
+    enrollmentStatus: 'approved',
+    enrollmentSource: 'discovery',
+    monitoringStatus: true,
+    subnet: 'older-subnet',
+    lastDiscoveredAt: new Date('2026-01-01T00:00:00.000Z'),
+    status: 'UNKNOWN',
+    monitoringMethod: 'icmp',
+    async save() {},
+    toJSON() { return { _id: this._id }; },
+  };
+  const duplicateDevice = {
+    ...knownDevice,
+    _id: 'duplicate-device',
+    ipAddress: '10.88.0.3',
+    macAddress: '00-11-22-33-44-55',
+    lastDiscoveredAt: new Date('2026-02-01T00:00:00.000Z'),
+  };
+  const fixture = installDiscoveryMocks(t, {
+    subnetOverrides: { autoEnroll: true },
+    existingDevices: [knownDevice, duplicateDevice],
+    neighborEntries: new Map([['10.88.0.1', { macAddress: '00:11:22:33:44:55' }]]),
+  });
+  const result = await runDiscoveryForSubnet({
+    subnetId: fixture.subnet._id,
+    requestedBy: 'admin-id',
+    options: { resolveDns: false, checkServices: false, ports: [] },
+  });
+
+  assert.equal(fixture.createdDevices.length, 0);
+  assert.equal(result.enrolledCount, 0);
+  assert.equal(result.duplicateCount, 1);
+  assert.equal(knownDevice.ipAddress, '10.88.0.1');
+  assert.equal(knownDevice.subnet, fixture.subnet._id);
+  assert.deepEqual(fixture.deletedDeviceIds, ['duplicate-device']);
+  assert.equal(fixture.migratedMetricUpdates.length, 1);
+  assert.equal(fixture.migratedAlertUpdates.length, 1);
+  assert.deepEqual(fixture.migratedMetricUpdates[0].update, {
+    $set: { device: knownDevice._id, deviceId: knownDevice._id },
+  });
+  assert.deepEqual(fixture.migratedAlertUpdates[0].update, {
+    $set: { device: knownDevice._id },
+  });
 });
 
 test('cancellation signals an in-progress bounded host probe and persists cancelled status', async (t) => {
