@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../services/api';
 import { getSocket } from '../services/socket';
+import { summarizeHealthDistribution } from '../utils/healthDistribution';
 import { 
   AreaChart, 
   Area, 
@@ -255,17 +256,7 @@ const Dashboard = () => {
   }, [timeRange]);
 
   // Health Score Distribution across fleet
-  const healthDistribution = useMemo(() => {
-    const dist = { healthy: 0, warning: 0, critical: 0, unknown: 0 };
-    devices.forEach(d => {
-      const status = d.healthStatus || 'UNKNOWN';
-      if (status === 'HEALTHY') dist.healthy++;
-      else if (status === 'WARNING') dist.warning++;
-      else if (status === 'CRITICAL') dist.critical++;
-      else dist.unknown++;
-    });
-    return dist;
-  }, [devices]);
+  const healthDistribution = useMemo(() => summarizeHealthDistribution(devices), [devices]);
 
   // Reachability Methods Breakdown across fleet
   const reachabilityBreakdown = useMemo(() => {
@@ -598,9 +589,9 @@ const Dashboard = () => {
               <div className="flex items-center justify-between text-xs">
                 <span className="font-bold text-slate-800 flex items-center gap-1.5">
                   <Radio className="w-3.5 h-3.5 text-sky-600" />
-                  Reachability Verification Breakdown
+                  Recorded Reachability Method
                 </span>
-                <span className="text-[11px] text-slate-500">ICMP-blocked nodes verified via TCP/SNMP/Neighbour</span>
+                <span className="text-[11px] text-slate-500">Primary method recorded by discovery or monitoring</span>
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
                 <div className="p-2.5 rounded-lg border border-slate-200 bg-white flex items-center justify-between">
