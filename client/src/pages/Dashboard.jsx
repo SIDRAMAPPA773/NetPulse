@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import api from '../services/api';
 import { getSocket } from '../services/socket';
 import { summarizeHealthDistribution } from '../utils/healthDistribution';
+import { summarizeReachabilityMethods } from '../utils/reachabilityMethods';
 import { 
   AreaChart, 
   Area, 
@@ -259,18 +260,7 @@ const Dashboard = () => {
   const healthDistribution = useMemo(() => summarizeHealthDistribution(devices), [devices]);
 
   // Reachability Methods Breakdown across fleet
-  const reachabilityBreakdown = useMemo(() => {
-    const counts = { ICMP: 0, TCP: 0, SNMP: 0, NEIGHBOUR: 0, OTHER: 0 };
-    devices.forEach(d => {
-      const method = (d.reachabilityMethod || '').toUpperCase();
-      if (method.includes('ICMP')) counts.ICMP++;
-      else if (method.includes('TCP')) counts.TCP++;
-      else if (method.includes('SNMP')) counts.SNMP++;
-      else if (method.includes('NEIGHBOUR') || method.includes('ARP')) counts.NEIGHBOUR++;
-      else counts.OTHER++;
-    });
-    return counts;
-  }, [devices]);
+  const reachabilityBreakdown = useMemo(() => summarizeReachabilityMethods(devices), [devices]);
 
   // Devices requiring NOC attention (Down, Warning, Critical)
   const attentionDevices = useMemo(() => {
@@ -589,9 +579,9 @@ const Dashboard = () => {
               <div className="flex items-center justify-between text-xs">
                 <span className="font-bold text-slate-800 flex items-center gap-1.5">
                   <Radio className="w-3.5 h-3.5 text-sky-600" />
-                  Recorded Reachability Method
+                  Latest Reachability Evidence
                 </span>
-                <span className="text-[11px] text-slate-500">Primary method recorded by discovery or monitoring</span>
+                <span className="text-[11px] text-slate-500">Devices may appear under multiple successful methods</span>
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
                 <div className="p-2.5 rounded-lg border border-slate-200 bg-white flex items-center justify-between">

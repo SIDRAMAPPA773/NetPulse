@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { summarizeHealthDistribution } from '../src/utils/healthDistribution.js';
+import { summarizeReachabilityMethods } from '../src/utils/reachabilityMethods.js';
 
 test('health distribution handles database title-case and uppercase statuses', () => {
   const distribution = summarizeHealthDistribution([
@@ -30,4 +31,46 @@ test('health distribution counts missing and unrecognized statuses as unknown', 
     critical: 0,
     unknown: 2,
   });
+});
+
+test('reachability breakdown counts each method responding, including SNMP in multi-method checks', () => {
+  const counts = summarizeReachabilityMethods([
+    {
+      reachabilityMethod: 'multi',
+      latestMetric: {
+        reachability: {
+          methodsResponding: ['icmp', 'snmp'],
+          passiveObservations: [],
+        },
+      },
+    },
+    {
+      reachabilityMethod: 'snmp',
+      latestMetric: {
+        reachability: {
+          methodsResponding: ['snmp'],
+          passiveObservations: [],
+        },
+      },
+    },
+  ]);
+
+  assert.deepEqual(counts, { ICMP: 1, TCP: 0, SNMP: 2, NEIGHBOUR: 0 });
+});
+
+test('reachability breakdown supports legacy single-method records and neighbour observations', () => {
+  const counts = summarizeReachabilityMethods([
+    { reachabilityMethod: 'tcp' },
+    {
+      latestMetric: {
+        reachability: {
+          methodsResponding: [],
+          passiveObservations: ['neighbour'],
+        },
+      },
+      reachabilityMethod: 'icmp',
+    },
+  ]);
+
+  assert.deepEqual(counts, { ICMP: 0, TCP: 1, SNMP: 0, NEIGHBOUR: 1 });
 });
