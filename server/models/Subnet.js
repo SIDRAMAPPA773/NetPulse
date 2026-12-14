@@ -30,7 +30,7 @@ const subnetSchema = new mongoose.Schema({
   requireEnrollmentApproval: { type: Boolean, default: true },
   monitoringEnabled: { type: Boolean, default: false },
   discoveryScheduleEnabled: { type: Boolean, default: false },
-  discoveryIntervalMinutes: { type: Number, min: 15, max: 10080, default: 60 },
+  discoveryIntervalMinutes: { type: Number, min: 1, max: 10080, default: 60 },
   lastDiscoveryAt: { type: Date, default: null },
   nextDiscoveryAt: { type: Date, default: null },
   lastDiscoveryJob: { type: mongoose.Schema.Types.ObjectId, ref: 'DiscoveryJob', default: null },

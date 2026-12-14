@@ -244,6 +244,7 @@ const updateSubnet = async (req, res) => {
       monitoringEnabled,
       discoveryScheduleEnabled,
       discoveryIntervalMinutes,
+      confirmFrequentDiscovery,
       allowOverlap,
       overlapPermissionReason,
     } = req.body || {};
@@ -265,6 +266,7 @@ const updateSubnet = async (req, res) => {
       [requireEnrollmentApproval, 'requireEnrollmentApproval'],
       [monitoringEnabled, 'monitoringEnabled'],
       [discoveryScheduleEnabled, 'discoveryScheduleEnabled'],
+      [confirmFrequentDiscovery, 'confirmFrequentDiscovery'],
     ]) {
       if (value !== undefined && typeof value !== 'boolean') {
         return res.status(400).json({ message: `${label} must be a boolean` });
@@ -272,14 +274,27 @@ const updateSubnet = async (req, res) => {
     }
     if (discoveryIntervalMinutes !== undefined && (
       !Number.isInteger(discoveryIntervalMinutes)
-      || discoveryIntervalMinutes < 15
+      || discoveryIntervalMinutes < 1
       || discoveryIntervalMinutes > 10080
     )) {
-      return res.status(400).json({ message: 'Discovery interval must be between 15 and 10080 minutes' });
+      return res.status(400).json({ message: 'Discovery interval must be between 1 and 10080 minutes' });
     }
 
     const subnet = await Subnet.findById(req.params.id);
     if (!subnet) return res.status(404).json({ message: 'Subnet not found' });
+    const nextDiscoveryScheduleEnabled = discoveryScheduleEnabled ?? subnet.discoveryScheduleEnabled;
+    const nextDiscoveryIntervalMinutes = discoveryIntervalMinutes ?? subnet.discoveryIntervalMinutes;
+    if (
+      nextDiscoveryScheduleEnabled
+      && nextDiscoveryIntervalMinutes < 15
+      && (discoveryScheduleEnabled === true || discoveryIntervalMinutes !== undefined)
+      && confirmFrequentDiscovery !== true
+    ) {
+      return res.status(409).json({
+        code: 'FREQUENT_DISCOVERY_CONFIRMATION_REQUIRED',
+        message: 'Discovery intervals under 15 minutes can increase network traffic. Confirm that you want to enable frequent discovery.',
+      });
+    }
     const previousStatus = subnet.status;
     const previousAuthorization = {
       autoEnroll: subnet.autoEnroll,

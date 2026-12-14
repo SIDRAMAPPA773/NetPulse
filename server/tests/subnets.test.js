@@ -284,6 +284,30 @@ test('subnet API validates, persists, authorizes, approves, disables and deletes
   assert.equal(String(approved.approvedBy), ids.admin);
   assert.ok(approved.approvedAt);
 
+  const invalidDiscoveryInterval = await request(`/${created._id}`, 'PUT', adminToken, {
+    discoveryScheduleEnabled: true,
+    discoveryIntervalMinutes: 0,
+  });
+  assert.equal(invalidDiscoveryInterval.status, 400);
+
+  const unconfirmedFrequentDiscovery = await request(`/${created._id}`, 'PUT', adminToken, {
+    discoveryScheduleEnabled: true,
+    discoveryIntervalMinutes: 1,
+  });
+  assert.equal(unconfirmedFrequentDiscovery.status, 409);
+  assert.equal((await unconfirmedFrequentDiscovery.json()).code, 'FREQUENT_DISCOVERY_CONFIRMATION_REQUIRED');
+
+  const confirmedFrequentDiscovery = await request(`/${created._id}`, 'PUT', adminToken, {
+    discoveryScheduleEnabled: true,
+    discoveryIntervalMinutes: 1,
+    confirmFrequentDiscovery: true,
+  });
+  assert.equal(confirmedFrequentDiscovery.status, 200, JSON.stringify(await confirmedFrequentDiscovery.json()));
+  const scheduledSubnet = await confirmedFrequentDiscovery.json();
+  assert.equal(scheduledSubnet.discoveryScheduleEnabled, true);
+  assert.equal(scheduledSubnet.discoveryIntervalMinutes, 1);
+  assert.ok(new Date(scheduledSubnet.nextDiscoveryAt).getTime() > Date.now());
+
   const changedCidr = await request(`/${created._id}`, 'PUT', adminToken, {
     cidr: '192.168.51.0/24',
   });

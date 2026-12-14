@@ -49,7 +49,7 @@ All endpoints require a valid bearer token. Viewers may use the read-only `GET` 
 | `POST` | `/api/subnets/:id/approve` | Record administrator approval |
 | `POST` | `/api/subnets/:id/disable` | Disable a subnet |
 
-Real discovery is `POST /api/devices/discover` with an approved `subnetId` (or its exact registered `cidr`). Subnet creation and admin-only `PUT /api/subnets/:id` configure `autoEnroll` and `requireEnrollmentApproval`; discovered devices remain pending until approved when that gate is enabled. `monitoringEnabled`, `discoveryScheduleEnabled`, and `discoveryIntervalMinutes` (15–10080) are controlled on approved subnet records. Admin-only `PUT /api/devices/:id` controls `enrollmentStatus` and `monitoringStatus`. Device monitoring additionally checks the active approved subnet at collection time, so disabling or editing a subnet immediately removes its authorization.
+Real discovery is `POST /api/devices/discover` with an approved `subnetId` (or its exact registered `cidr`). Subnet creation and admin-only `PUT /api/subnets/:id` configure `autoEnroll` and `requireEnrollmentApproval`; discovered devices remain pending until approved when that gate is enabled. `monitoringEnabled`, `discoveryScheduleEnabled`, and `discoveryIntervalMinutes` (1–10080) are controlled on approved subnet records. Intervals under 15 minutes display a warning and require explicit confirmation; scheduled discovery still requires simulation mode and emergency stop to be off. Admin-only `PUT /api/devices/:id` controls `enrollmentStatus` and `monitoringStatus`. Device monitoring additionally checks the active approved subnet at collection time, so disabling or editing a subnet immediately removes its authorization.
 
 ### Application-managed network authorization
 

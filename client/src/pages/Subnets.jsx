@@ -206,6 +206,22 @@ const Subnets = () => {
 
   const handleSave = async (event) => {
     event.preventDefault();
+    const discoveryIntervalMinutes = Number(form.discoveryIntervalMinutes);
+    const frequentDiscoveryConfirmed = Boolean(
+      editingSubnet
+      && form.discoveryScheduleEnabled
+      && discoveryIntervalMinutes < 15
+      && window.confirm(
+        `Warning: discovery every ${discoveryIntervalMinutes} minute(s) scans this subnet repeatedly and may increase network traffic. Continue with this schedule?`,
+      ),
+    );
+    if (
+      editingSubnet
+      && form.discoveryScheduleEnabled
+      && discoveryIntervalMinutes < 15
+      && !frequentDiscoveryConfirmed
+    ) return;
+
     setSaving(true);
     setActionError('');
     const payload = {
@@ -220,7 +236,8 @@ const Subnets = () => {
         status: form.status,
         monitoringEnabled: form.monitoringEnabled,
         discoveryScheduleEnabled: form.discoveryScheduleEnabled,
-        discoveryIntervalMinutes: Number(form.discoveryIntervalMinutes),
+        discoveryIntervalMinutes,
+        ...(frequentDiscoveryConfirmed ? { confirmFrequentDiscovery: true } : {}),
       } : {}),
       ...(form.allowOverlap ? {
         allowOverlap: true,
@@ -573,8 +590,13 @@ const Subnets = () => {
                     </label>
                     {form.discoveryScheduleEnabled && (
                       <label className="space-y-1 text-xs font-semibold text-slate-700">
-                        Discovery interval in minutes (15–10080)
-                        <input type="number" min={15} max={10080} required value={form.discoveryIntervalMinutes} onChange={(event) => setForm({ ...form, discoveryIntervalMinutes: Number(event.target.value) })} className="w-full rounded-xl border border-slate-300 px-3 py-2 font-normal" />
+                        Discovery interval in minutes (1–10080)
+                        <input type="number" min={1} max={10080} required value={form.discoveryIntervalMinutes} onChange={(event) => setForm({ ...form, discoveryIntervalMinutes: Number(event.target.value) })} className="w-full rounded-xl border border-slate-300 px-3 py-2 font-normal" />
+                        {Number(form.discoveryIntervalMinutes) < 15 && (
+                          <span className="block rounded-lg border border-amber-200 bg-amber-50 p-2 font-normal text-amber-800">
+                            Frequent discovery may increase network traffic. Saving requires confirmation.
+                          </span>
+                        )}
                       </label>
                     )}
                   </>
